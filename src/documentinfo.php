@@ -23,7 +23,9 @@ class DocumentInfo implements JsonSerializable {
     public $mimetype;
     /** @var ?string */
     private $paper;    // translated to `content` on load
-    public $compression; // 0: uncompressed, 1: gz, -1: skeleton
+    public $compression; // 0: uncompressed, 1: gz
+    /** @var int */
+    public $dflags = 0; // DF_* bits
     /** @var string|false */
     public $sha1 = ""; // binary hash; empty = unhashed, false = not available
     /** @var ?string|false */
@@ -76,16 +78,22 @@ class DocumentInfo implements JsonSerializable {
     /** @var ?array */
     private $_old_prop;
     /** @var int */
-    private $_dflags = 0;
+    private $_diflags = 0;
     /** @var ?int */
     private $_s3_index;
 
     const FLAG_NO_DOCSTORE = 1;
 
-    const DF_PREFER_S3 = 1;
-    const DF_WAS_INSERTED = 2;
-    const DF_PREFER_INACTIVE = 4;
-    const DF_S3_SIZE_MATCH = 8;
+    const DF_GZIP = 1;
+    const DF_BLOCKED = 2;
+
+    const DIF_PREFER_S3 = 1;
+    const DIF_WAS_INSERTED = 2;
+    const DIF_PREFER_INACTIVE = 4;
+    const DIF_S3_SIZE_MATCH = 8;
+    const DIF_STUB = 16;
+    const DIF_STUB_DFLAGS = 32;
+    const DIF_OVERRIDE_BLOCKED = 64;
 
     /** The `size` of a placeholder document, in memory and in the database.
      * A placeholder has no hash. */
@@ -112,6 +120,11 @@ class DocumentInfo implements JsonSerializable {
         $this->inactive = (int) $this->inactive;
         $this->content = $this->content ?? $this->paper;
         $this->compression = (int) $this->compression;
+        if ($this->conf->sversion >= 337) {
+            $this->dflags = (int) $this->dflags;
+        } else if ($this->compression === 1) {
+            $this->dflags = self::DF_GZIP;
+        }
         $this->paper = null;
         if (isset($this->npages)) {
             $this->npages = (int) $this->npages;
@@ -293,7 +306,7 @@ class DocumentInfo implements JsonSerializable {
             $doc->analyze_content();
         }
         if ($tokd->s3_ready ?? false) {
-            $doc->_dflags |= DocumentInfo::DF_PREFER_S3;
+            $doc->_diflags |= self::DIF_PREFER_S3;
         }
         return $doc;
     }
@@ -311,7 +324,7 @@ class DocumentInfo implements JsonSerializable {
         $doc->mimetype = $prow->mimetype;
         $doc->sha1 = $prow->sha1;
         $doc->size = $size ?? -1;
-        $doc->compression = -1;
+        $doc->_diflags |= self::DIF_STUB;
         $doc->infoJson = false; // metadata is not loaded
         return $doc;
     }
@@ -513,9 +526,21 @@ class DocumentInfo implements JsonSerializable {
         return $this->analyze_content();
     }
 
+    /** Return a copy of this document whose content is available even if
+     * the document is blocked.
+     * @return DocumentInfo */
+    function with_override_blocked() {
+        if (($this->_diflags & self::DIF_OVERRIDE_BLOCKED) !== 0) {
+            return $this;
+        }
+        $d = clone $this;
+        $d->_diflags |= self::DIF_OVERRIDE_BLOCKED;
+        return $d;
+    }
+
     /** @return $this */
     function set_prefer_inactive() {
-        $this->_dflags |= self::DF_PREFER_INACTIVE;
+        $this->_diflags |= self::DIF_PREFER_INACTIVE;
         if ($this->paperStorageId <= 0) {
             $this->inactive = 1;
         }
@@ -538,7 +563,8 @@ class DocumentInfo implements JsonSerializable {
         if (isset($info["duration"])
             && (str_starts_with($this->mimetype, "video/")
                 || str_starts_with($this->mimetype, "audio/"))) {
-            $this->set_prop("npages", (int) ($info["duration"] * 10 + 0.5));
+            $duration = floor($info["duration"] * 10 + 0.5);
+            $this->set_prop("npages", (int) min($duration, 0x7FFFFFFF));
         } else if (isset($info["npages"])
                    && $this->mimetype === Mimetype::PDF_TYPE) {
             $this->set_prop("npages", $info["npages"]);
@@ -647,7 +673,12 @@ class DocumentInfo implements JsonSerializable {
         // 2. check db
         // 3. check S3
         // 4. check db as last resort
-        if ($this->content_available()) {
+        if ($this->is_blocked()) {
+            if (!$this->has_error()) {
+                $this->error("<0>Document unavailable");
+            }
+            return false;
+        } else if ($this->content_available()) {
             return true;
         } else if ($this->is_placeholder()) {
             return $this->load_placeholder();
@@ -672,6 +703,62 @@ class DocumentInfo implements JsonSerializable {
      * @return bool */
     function is_placeholder() {
         return $this->size === self::SIZE_PLACEHOLDER;
+    }
+
+    /** Return true iff this document is a stub.
+     *
+     * A stub is built from a `Paper` row’s submission or final-version
+     * fields, rather than from a full PaperStorage record, so it lacks
+     * metadata such as `filename` and `infoJson`.
+     * @return bool */
+    function is_stub() {
+        return ($this->_diflags & self::DIF_STUB) !== 0;
+    }
+
+    /** Return true iff this document is blocked. Blocked documents cannot
+     * be downloaded, and their content cannot be loaded. Returns false if
+     * this is a copy from `with_override_blocked()`.
+     * @return bool */
+    function is_blocked() {
+        if (($this->_diflags & self::DIF_OVERRIDE_BLOCKED) !== 0) {
+            return false;
+        }
+        if (($this->_diflags & (self::DIF_STUB | self::DIF_STUB_DFLAGS)) === self::DIF_STUB) {
+            self::prefetch_dflags([$this]);
+        }
+        return ($this->dflags & self::DF_BLOCKED) !== 0;
+    }
+
+    /** Load `dflags` for any stub documents in `$docs`.
+     * @param iterable<DocumentInfo> $docs */
+    static function prefetch_dflags($docs) {
+        $need = [];
+        $conf = null;
+        foreach ($docs as $doc) {
+            if (($doc->_diflags & (self::DIF_STUB | self::DIF_STUB_DFLAGS)) === self::DIF_STUB
+                && $doc->paperStorageId > 1
+                && $doc->conf->sversion >= 337) {
+                $conf = $conf ?? $doc->conf;
+                if ($doc->conf === $conf) {
+                    $need[$doc->paperStorageId][] = $doc;
+                }
+            }
+        }
+        if (empty($need)) {
+            return;
+        }
+        $result = $conf->qe("select paperStorageId, dflags from PaperStorage where paperStorageId?a", array_keys($need));
+        while (($row = $result->fetch_row())) {
+            foreach ($need[(int) $row[0]] as $doc) {
+                $doc->dflags = (int) $row[1];
+            }
+        }
+        Dbl::free($result);
+        foreach ($need as $xdocs) {
+            foreach ($xdocs as $doc) {
+                $doc->_diflags |= self::DIF_STUB_DFLAGS;
+            }
+        }
     }
 
     /** If this placeholder’s PaperStorage record has been completed, perhaps
@@ -887,7 +974,8 @@ class DocumentInfo implements JsonSerializable {
         if ($content === null) {
             return false;
         }
-        $this->content = $this->compression == 1 ? gzinflate($content) : $content;
+        $gzip = ($this->dflags & self::DF_GZIP) !== 0;
+        $this->content = $gzip ? gzinflate($content) : $content;
         return true;
     }
 
@@ -906,8 +994,8 @@ class DocumentInfo implements JsonSerializable {
         if ($this->size > 0) {
             $sz = self::filesize_expected($path, $this->size);
             if ($sz !== $this->size
-                && $this->check_s3() // fetch DF_S3_SIZE_MATCH flag
-                && ($this->_dflags & self::DF_S3_SIZE_MATCH) !== 0) {
+                && $this->check_s3() // fetch DIF_S3_SIZE_MATCH flag
+                && ($this->_diflags & self::DIF_S3_SIZE_MATCH) !== 0) {
                 unlink($path);
                 return false;
             } else if ($sz !== $this->size) {
@@ -928,12 +1016,12 @@ class DocumentInfo implements JsonSerializable {
 
     /** @return bool */
     function was_inserted() {
-        return ($this->_dflags & self::DF_WAS_INSERTED) !== 0;
+        return ($this->_diflags & self::DIF_WAS_INSERTED) !== 0;
     }
 
     /** @return bool */
     function prefer_inactive() {
-        return ($this->_dflags & self::DF_PREFER_INACTIVE) !== 0;
+        return ($this->_diflags & self::DIF_PREFER_INACTIVE) !== 0;
     }
 
     /** Store this document’s PaperStorage record. With
@@ -1012,7 +1100,7 @@ class DocumentInfo implements JsonSerializable {
             $result = $this->conf->qe_apply("insert into PaperStorage set " . join("=?, ", array_keys($upd)) . "=?", array_values($upd));
             if ($result->affected_rows) {
                 $this->paperStorageId = (int) $result->insert_id;
-                $this->_dflags |= self::DF_WAS_INSERTED;
+                $this->_diflags |= self::DIF_WAS_INSERTED;
             }
         }
 
@@ -1131,7 +1219,7 @@ class DocumentInfo implements JsonSerializable {
         if ($extension === ".pdf" || $extension === "") {
             return false;
         }
-        return $s3->copy(substr($s3k, 0, -strlen($extension)), $s3k);
+        return $s3->copy(substr($s3k, 0, -strlen($extension)), $s3k, $this->size);
     }
 
     /** @return string|false */
@@ -1284,7 +1372,7 @@ class DocumentInfo implements JsonSerializable {
     /** @return bool */
     function check_s3() {
         $this->_s3_index = $this->_s3_index ?? 0;
-        $this->_dflags &= ~self::DF_S3_SIZE_MATCH;
+        $this->_diflags &= ~self::DIF_S3_SIZE_MATCH;
         if (!($s3k = $this->s3_key())
             || !($s3 = $this->conf->s3_client($this->_s3_index))) {
             return false;
@@ -1300,7 +1388,7 @@ class DocumentInfo implements JsonSerializable {
                 if ($this->size < 0) {
                     $this->size = $sz;
                 }
-                $this->_dflags |= $sz === $this->size ? self::DF_S3_SIZE_MATCH : 0;
+                $this->_diflags |= $sz === $this->size ? self::DIF_S3_SIZE_MATCH : 0;
                 return true;
             } else if ($r->status !== 404) {
                 // as in `load_s3`, only absence moves on to the next client
@@ -1371,7 +1459,9 @@ class DocumentInfo implements JsonSerializable {
 
         // assume hash equality + size equality == presence
         $this->_s3_index = 0;
-        if ($s3->head_size($s3k) === $this->size()) {
+        if (($sz = $this->size()) < 0) {
+            return self::STORE_S3_FAILED;
+        } else if ($s3->head_size($s3k) === $sz) {
             return self::STORE_S3_FOUND;
         }
 
@@ -1383,7 +1473,10 @@ class DocumentInfo implements JsonSerializable {
         }
 
         // otherwise put content
-        $r = $s3->start_put($s3k, $this->content(), $this->mimetype, $user_data)->run();
+        if (($content = $this->content()) === false) {
+            return self::STORE_S3_FAILED;
+        }
+        $r = $s3->start_put($s3k, $content, $this->mimetype, $user_data)->run();
         if ($r->status === 200) {
             return self::STORE_S3_PUT;
         }
@@ -1437,7 +1530,7 @@ class DocumentInfo implements JsonSerializable {
             }
             $s3 = true;
         } else {
-            $s3 = ($this->_dflags & self::DF_PREFER_S3) !== 0
+            $s3 = ($this->_diflags & self::DIF_PREFER_S3) !== 0
                 && $this->check_s3();
         }
         if (!$s3 && !$this->ensure_content()) {
@@ -1504,6 +1597,7 @@ class DocumentInfo implements JsonSerializable {
         $this->timeReferenced = $edoc->timeReferenced;
         $this->filename = $edoc->filename;
         $this->mimetype = $edoc->mimetype;
+        $this->dflags = $edoc->dflags;
         if ($this->inactive === 0 && $edoc->inactive) {
             $this->_old_prop = $this->_old_prop ?? [];
             $this->_old_prop["inactive"] = $edoc->inactive;
@@ -1517,8 +1611,9 @@ class DocumentInfo implements JsonSerializable {
 
     /** @return string|false */
     function content() {
-        $this->ensure_content();
-        if ($this->content !== null) {
+        if (!$this->ensure_content()) {
+            return false;
+        } else if ($this->content !== null) {
             return $this->content;
         } else if (($path = $this->available_content_file()) !== null) {
             return @file_get_contents($path);
@@ -1538,8 +1633,9 @@ class DocumentInfo implements JsonSerializable {
 
     /** @return ?string */
     function content_file() {
-        $this->ensure_content();
-        if (($path = $this->available_content_file())) {
+        if (!$this->ensure_content()) {
+            return null;
+        } else if (($path = $this->available_content_file())) {
             return $path;
         } else if ($this->content === null) {
             return null;
@@ -1619,9 +1715,11 @@ class DocumentInfo implements JsonSerializable {
      * @param int $flags */
     static function prefetch_content($docs, $flags = 0) {
         $docstore = ($flags & self::FLAG_NO_DOCSTORE) === 0;
+        self::prefetch_dflags($docs);
         $pfdocs = [];
         foreach ($docs as $doc) {
             if (!$doc->is_placeholder()
+                && !$doc->is_blocked()
                 && !$doc->content_available_locally()
                 && $doc->conf->s3_client()) {
                 $doc->_s3_index = $doc->_s3_index ?? 0;
@@ -2416,6 +2514,12 @@ class DocumentInfo implements JsonSerializable {
 
     /** @return bool */
     function prepare_download(Downloader $dopt) {
+        if ($this->is_blocked()) {
+            if (!$this->has_error()) {
+                $this->error("<0>Document unavailable");
+            }
+            return false;
+        }
         if ($this->is_placeholder() && !$this->ensure_content()) {
             if (!$this->has_error()) {
                 $this->error("<0>Document cannot be prepared for download");

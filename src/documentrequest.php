@@ -114,7 +114,10 @@ class DocumentRequest extends MessageSet implements JsonSerializable {
                 } else if (isset($req["dt"])) {
                     $dtname = $req["dt"];
                 }
-            } else if (preg_match('/\A(p|paper|sub|submission|final|)(\d+)(?:-(?!-))?([-A-Za-z0-9_]*+(?:\.[-A-Za-z0-9_]*+(?=[.\/]))*+)(?:|\.[^\/]+|\/++(.*))\z/', $path, $m)) {
+            } else if (preg_match('/\A(p|paper|sub|submission|final|)(\d+)(?:-(?!-))?([-A-Za-z0-9_]*+(?:\.(?=[0-9_])[-A-Za-z0-9_]*+(?=[.\/]))*+)(?:|\.[^\/]+|\/++(.*))\z/', $path, $m)) {
+                // Field names contain `.` only before a digit (`v_1.5`) or,
+                // in older names, before `_` (`d_1._pdf`), so other dotted
+                // components belong to the extension (`.tar.zst`).
                 $pidstr = $m[2];
                 $dtname = $m[3];
                 if ($dtname === "" && $m[1] === "" && isset($req["dt"])) {
@@ -486,7 +489,8 @@ class DocumentRequest extends MessageSet implements JsonSerializable {
                 $active_docids[] = $doc->paperStorageId;
             }
             $ijo = $this->conf->sversion >= 335 ? ", infoJsonOverflow" : "";
-            $result = $this->conf->qe("select paperId, paperStorageId, timestamp, timeReferenced, mimetype, sha1, filename, infoJson{$ijo}, size from PaperStorage where paperId=? and documentType=? and filterType is null and paperStorageId?A",
+            $dfo = $this->conf->sversion >= 337 ? ", dflags" : "";
+            $result = $this->conf->qe("select paperId, paperStorageId, timestamp, timeReferenced, mimetype{$dfo}, sha1, filename, infoJson{$ijo}, size from PaperStorage where paperId=? and documentType=? and filterType is null and paperStorageId?A",
                 $this->prow->paperId, $this->dtype, $active_docids);
             $inactive_docs = [];
             while (($doc = DocumentInfo::fetch($result, $this->conf, $this->prow))) {
@@ -661,6 +665,11 @@ class DocumentRequest extends MessageSet implements JsonSerializable {
             if (!$this->doc) {
                 $this->error_at("doc", "<0>Document not found");
             }
+        }
+        if ($this->doc && $this->doc->is_blocked()) {
+            $this->error_at("doc", "<0>Document unavailable");
+            $this->_error_status = 403;
+            $this->doc = null;
         }
         return $this->doc;
     }

@@ -1654,7 +1654,7 @@ class Settings_Tester {
         xassert($sv->execute());
         xassert_eqq($sv->saved_keys(), ["opt.clickthrough_submit", "msg.clickthrough_submit"]);
         xassert_neqq($this->conf->opt("clickthrough_submit"), null);
-        xassert_eqq($this->conf->_i("clickthrough_submit"), "xxx");
+        xassert_eqq($this->conf->_i5("clickthrough_submit"), "xxx");
 
         $sv = SettingValues::make_request($this->u_chair, [
             "submission_terms" => "xxx"
@@ -1662,7 +1662,7 @@ class Settings_Tester {
         xassert($sv->execute());
         xassert_eqq($sv->saved_keys(), []);
         xassert_neqq($this->conf->opt("clickthrough_submit"), null);
-        xassert_eqq($this->conf->_i("clickthrough_submit"), "xxx");
+        xassert_eqq($this->conf->_i5("clickthrough_submit"), "xxx");
 
         $sv = SettingValues::make_request($this->u_chair, [
             "submission_terms" => ""
@@ -1751,6 +1751,129 @@ class Settings_Tester {
         xassert_eqq($j2, $j1);
         if ($j3 !== $j1) {
             self::unexpected_unified_diff($j1, $j3);
+        }
+    }
+
+    function test_message_settings_warn_unclean() {
+        $conf = $this->conf;
+        $old = [];
+        foreach (["msg.conflictdef", "msg.home", "msg.submit", "responses"] as $n) {
+            $old[$n] = [$conf->setting($n), $conf->setting_data($n)];
+        }
+        $rfield = function () use ($conf) {
+            foreach ($conf->response_round_list() as $i => $rrd) {
+                if ($rrd->name === "Xclean")
+                    return [$rrd->id, "response/" . ($i + 1) . "/instructions"];
+            }
+            return null;
+        };
+        try {
+            $sv = SettingValues::make_request($this->u_chair, [
+                "conflict_description" => "onerror=alert(1)",
+                "home_message" => "<img src=\"x\" alt=\"\" {conflictdef}>",
+                "submission_edit_message" => "<p>Welcome to <a href=\"{site}/\">{site}</a>.</p>",
+                "has_response" => 1,
+                "response/1/id" => "new",
+                "response/1/name" => "Xclean",
+                "response/1/instructions" => "<b title=\"{wordlimit:j}\">x</b> <a href=\"{wordlimit}\">y</a>"
+            ]);
+            xassert($sv->execute(), $sv->full_feedback_text());
+            list($rid, $rf) = $rfield();
+
+            $sv = SettingValues::make_request($this->u_chair, []);
+            $sv->crosscheck();
+            xassert_eqq($sv->problem_status_at("home_message"), MessageSet::WARNING);
+            xassert_eqq($sv->problem_status_at("conflict_description"), 0);
+            xassert_eqq($sv->problem_status_at("submission_edit_message"), 0);
+            xassert_eqq($sv->problem_status_at($rf), 0);
+
+            $sv = SettingValues::make_request($this->u_chair, [
+                "has_response" => 1,
+                "response/1/id" => (string) $rid,
+                "response/1/instructions" => "<img src=\"x\" alt=\"\" {conflictdef}>"
+            ]);
+            xassert($sv->execute(), $sv->full_feedback_text());
+            $sv = SettingValues::make_request($this->u_chair, []);
+            $sv->crosscheck();
+            xassert_eqq($sv->problem_status_at($rf), MessageSet::WARNING);
+
+            // invalid replacements are errors
+            $sv = SettingValues::make_request($this->u_chair, [
+                "submission_edit_message" => "Visit {site:bogus}.",
+                "has_response" => 1,
+                "response/1/id" => (string) $rid,
+                "response/1/instructions" => "Limit: {wordlimit} {wordlimit:plural <b>word</b>}"
+            ]);
+            xassert($sv->execute(), $sv->full_feedback_text());
+            $sv = SettingValues::make_request($this->u_chair, []);
+            $sv->crosscheck();
+            xassert_eqq($sv->problem_status_at("submission_edit_message"), MessageSet::ERROR);
+            xassert_str_contains($sv->feedback_text_at("submission_edit_message"), ":bogus");
+            xassert_eqq($sv->problem_status_at($rf), MessageSet::ERROR);
+            xassert_str_contains($sv->feedback_text_at($rf), ":plural <b>word</b>");
+        } finally {
+            foreach ($old as $n => $v) {
+                $conf->save_setting($n, $v[0], $v[1]);
+            }
+            $conf->load_settings();
+        }
+    }
+
+    function test_message_settings_stay_clean() {
+        // HTML message settings are cleaned one at a time, but expanded
+        // together; the expansion must still be clean HTML
+        $conf = $this->conf;
+        $names = ["msg.conflictdef", "msg.home", "msg.revprefdescription"];
+        $old = [];
+        foreach ($names as $n) {
+            $old[$n] = $conf->setting_data($n);
+        }
+        $save = function ($j) use ($conf) {
+            $sv = (new SettingValues($this->u_chair))->add_json_string(json_encode($j));
+            $sv->execute();
+        };
+        $check_clean = function ($s, $label) {
+            $s = Ftext::as(5, $s ?? "");
+            xassert_eqq((new CleanHTML)->clean($s), $s, $label);
+        };
+        try {
+            foreach ([
+                ["onerror=alert(document.domain)", "<img src=\"no-such-image.png\" alt=\"\" {conflictdef}>"],
+                ["onerror=alert(1)", "<img src=\"x\" alt=\"\" %conflictdef%>"],
+                ["<b>Conflicts</b> include advisors.", "{conflictdef[0]}script{conflictdef[2]}alert(1){conflictdef[0]}/script{conflictdef[2]}"],
+                ["x", "<img src=\"no-such-image.png\" alt=\"{submission:j} onerror=alert(1) {submission:j}\">"],
+                ["<img src=\"x\" title=\"a onerror=alert(1) \">", "{conflictdef:j}"],
+                ["on", "<img src=\"x\" {conflictdef}error=\"alert(1)\">"],
+                ["javascript:alert(1)", "<a href=\"{conflictdef}\">x</a>"],
+                ["javascript", "<a href=\"{conflictdef}:alert(1)\">x</a>"],
+                ["ui js-foldup", "<a href=\"#\" class=\"{conflictdef}\">x</a>"],
+                ["x\" onmouseover=\"alert(1)", "<b title=\"{conflictdef}\">x</b>"],
+                ["x", "<a href=\"{site}/search\" title=\"{site:sq}\">x</a>"]
+            ] as $i => $p) {
+                $save(["conflict_description" => $p[0], "home_message" => $p[1]]);
+                $check_clean($conf->_i("home"), "home {$i}");
+                $check_clean($conf->_i("conflictdef"), "conflictdef {$i}");
+                $check_clean($conf->_i("sfdescription_pc_conflicts"), "pc_conflicts {$i}");
+            }
+            foreach (["{topics:plural <img src=\"x\" title=\"a onerror=alert(1) \">:j}",
+                      "{topics:plural <img src=\"nx\" title=\":sq} onerror=alert(1) x\">"] as $i => $pd) {
+                $save(["preference_instructions" => $pd]);
+                $check_clean($conf->_i("revprefdescription", new FmtArg("topics", true)), "revprefdescription {$i}");
+            }
+            $rrd = new ResponseRound;
+            $rrd->instructions = "{wordlimit:plural <b title=\":sq} onmouseover=alert(1) x\">y</b>";
+            $check_clean($rrd->instructions($conf), "response instructions");
+
+            // ordinary uses still expand
+            $save(["conflict_description" => "Include <b>advisors</b>.",
+                   "home_message" => "<p>Welcome to <a href=\"{site}/search\">search</a>. {conflictdef}</p>"]);
+            xassert_eqq($conf->_i5("home"), "<p>Welcome to <a href=\"" . htmlspecialchars($conf->baseurl()) . "/search\">search</a>. Include <b>advisors</b>.</p>");
+            $rrd->instructions = "Limit: {wordlimit} {wordlimit:plural word}.";
+            xassert_eqq($rrd->instructions($conf), "Limit: 500 words.");
+        } finally {
+            foreach ($names as $n) {
+                $conf->save_refresh_setting($n, $old[$n] === null ? null : 1, $old[$n]);
+            }
         }
     }
 
@@ -3068,6 +3191,75 @@ class Settings_Tester {
         $badges = $this->all_jsonv_by("badge", "style");
         xassert_eqq($badges["pink"]->tags ?? "", "");
         xassert_eqq($badges["yellow"]->tags ?? "", "");
+    }
+
+    function test_tag_emoji() {
+        $sv = (new SettingValues($this->u_chair))->set_use_req(true);
+        $sv->add_json_string('{"tag_emoji":[{"emoji":"🏆","tags":"winner"},{"emoji":":star:","tags":"good great"}]}');
+        $sv->parse();
+        $cl = [];
+        foreach ($sv->changed_top_si() as $si) {
+            $cl[] = $si->name;
+        }
+        xassert_eqq($cl, ["tag_emoji"]);
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->setting_data("tag_emoji"), "winner=🏆 good=⭐ great=⭐");
+        $dt = $this->conf->tags();
+        xassert_eqq($dt->find("winner")->emoji, ["🏆"]);
+        xassert_eqq($dt->emoji("great winner"), ["⭐" => ["great"], "🏆" => ["winner"]]);
+
+        $emoji = $this->all_jsonv_by("tag_emoji", "emoji");
+        xassert_eqq($emoji["🏆"]->id, "🏆");
+        xassert_eqq($emoji["🏆"]->tags, "winner");
+        xassert_eqq($emoji["⭐"]->tags, "good great");
+
+        // emoji are anchored by id
+        $sv = (new SettingValues($this->u_chair))->set_use_req(true);
+        $sv->add_json_string('{"tag_emoji":[{"id":"⭐","tags":"great"},{"emoji":"#️⃣","tags":"num"}]}');
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->setting_data("tag_emoji"), "great=⭐ num=#️⃣ winner=🏆");
+
+        // emoji codes match existing emoji
+        $sv = (new SettingValues($this->u_chair))->set_use_req(true);
+        $sv->add_json_string('{"tag_emoji":[{"emoji":":trophy:","tags":"champion"}]}');
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->setting_data("tag_emoji"), "champion=🏆 great=⭐ num=#️⃣");
+
+        $sv = (new SettingValues($this->u_chair))->set_use_req(true);
+        $sv->add_json_string('{"tag_emoji":[{"id":":trophy:","emoji":":1st_place_medal:"}]}');
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->setting_data("tag_emoji"), "champion=🥇 great=⭐ num=#️⃣");
+
+        $sv = (new SettingValues($this->u_chair))->set_use_req(true);
+        $sv->add_json_string('{"tag_emoji":[{"id":"🥇","emoji":"🏆","tags":"winner"}]}');
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->setting_data("tag_emoji"), "winner=🏆 great=⭐ num=#️⃣");
+
+        // emoji must be emoji
+        foreach (['<b>', ':notanemoji:', 'a🏆', '🏆 🏆', ''] as $bad) {
+            $sv = (new SettingValues($this->u_chair))->set_use_req(true);
+            $sv->add_json_string(json_encode(["tag_emoji" => [["emoji" => $bad, "tags" => "x"]]]));
+            xassert(!$sv->execute());
+        }
+        xassert_eqq($this->conf->setting_data("tag_emoji"), "winner=🏆 great=⭐ num=#️⃣");
+
+        $sv = (new SettingValues($this->u_chair))->set_use_req(true);
+        $sv->add_json_string('{"tag_emoji":[], "reset":true}');
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->setting_data("tag_emoji"), null);
+        xassert(!$this->conf->tags()->is_emoji("winner"));
+    }
+
+    function test_defined_tags_emoji() {
+        $old_dt = $this->conf->opt("definedTags");
+        $this->conf->set_opt("definedTags", '{"winner":{"emoji":"🏆"}}');
+        $this->conf->invalidate_caches("tags");
+        try {
+            xassert_eqq($this->conf->tags()->find("winner")->emoji, ["🏆"]);
+        } finally {
+            $this->conf->set_opt("definedTags", $old_dt);
+            $this->conf->invalidate_caches("tags");
+        }
     }
 
     function test_automatic_tag_anchor() {

@@ -437,6 +437,123 @@ class Mimetype_Tester {
         xassert_lt(memory_get_usage() - $m0, 32 << 20);
     }
 
+    /** @param string $type
+     * @param string $content
+     * @return string */
+    static private function iso_box($type, $content) {
+        return pack("N", 8 + strlen($content)) . $type . $content;
+    }
+
+    /** An audio-only MP4 header. Durations are big-endian strings: 4 bytes
+     * for version 0 `mvhd`/`tkhd` boxes, 8 bytes for version 1.
+     * @param string $mvhd_duration
+     * @param string $tkhd_duration
+     * @param bool $mvex
+     * @return string */
+    static function mp4_header($mvhd_duration, $tkhd_duration, $mvex = false) {
+        if (strlen($mvhd_duration) === 4) {
+            $mvhd = "\0\0\0\0" . str_repeat("\0", 8);
+        } else {
+            $mvhd = "\x01\0\0\0" . str_repeat("\0", 16);
+        }
+        $mvhd .= pack("N", 1000) . $mvhd_duration . str_repeat("\0", 80);
+        if (strlen($tkhd_duration) === 4) {
+            $tkhd = "\0\0\0\x01" . str_repeat("\0", 16);
+        } else {
+            $tkhd = "\x01\0\0\x01" . str_repeat("\0", 24);
+        }
+        $tkhd .= $tkhd_duration . str_repeat("\0", 60);
+        $hdlr = self::iso_box("hdlr", "\0\0\0\0\0\0\0\0soun" . str_repeat("\0", 13));
+        $trak = self::iso_box("trak", self::iso_box("tkhd", $tkhd)
+            . self::iso_box("mdia", $hdlr));
+        return self::iso_box("ftyp", "isom\0\0\0\0")
+            . self::iso_box("moov", self::iso_box("mvhd", $mvhd)
+                . ($mvex ? self::iso_box("mvex", "") : "") . $trak);
+    }
+
+    /** @param string $s
+     * @return array */
+    static private function mp4_info($s) {
+        return ISOVideoMimetype::make_string($s)->content_info();
+    }
+
+    function test_mp4_sniff() {
+        $ftyp = self::iso_box("ftyp", "isom\0\0\0\0isommp42");
+        xassert(Mimetype::is_mp4_content($ftyp));
+        xassert_eqq(Mimetype::content_type($ftyp . self::iso_box("free", "")), "video/mp4");
+        xassert_eqq(Mimetype::content_type($ftyp . self::iso_box("free", ""), Mimetype::BIN_TYPE), "video/mp4");
+        // an MP4 brand may appear only among the compatible brands
+        xassert(Mimetype::is_mp4_content(self::iso_box("ftyp", "XYZW\0\0\0\0XYZWmp41")));
+        xassert(Mimetype::is_mp4_content(self::iso_box("ftyp", "M4A \0\0\0\0M4A ")));
+        // other `ftyp` files, and bad `ftyp` boxes, are not MP4
+        xassert(!Mimetype::is_mp4_content(self::iso_box("ftyp", "qt  \0\0\0\0qt  ")));
+        xassert(!Mimetype::is_mp4_content(self::iso_box("ftyp", "heic\0\0\0\0mif1heic")));
+        xassert(!Mimetype::is_mp4_content("\0\0\0\x07ftypisom\0\0\0\0"));
+        xassert(!Mimetype::is_mp4_content(substr($ftyp, 0, 12)));
+        // declared MP4 types are trusted
+        $html = "<html><head></head><body>video</body></html>";
+        xassert_eqq(Mimetype::content_type($html, "video/mp4"), "video/mp4");
+        xassert_eqq(Mimetype::content_type($html, "audio/mp4"), "audio/mp4");
+        xassert_neqq(Mimetype::content_type($html), "video/mp4");
+        // MP4 is served inline; AVI is not
+        xassert(Mimetype::disposition_inline("video/mp4"));
+        xassert(Mimetype::disposition_inline("audio/mp4"));
+        xassert(!Mimetype::disposition_inline("video/x-msvideo"));
+        xassert_eqq(Mimetype::type(".m4a"), "audio/mp4");
+        // macOS browsers report `.m4a` uploads as `audio/x-m4a`
+        xassert_eqq(Mimetype::type("audio/x-m4a"), "audio/mp4");
+        xassert_eqq(Mimetype::content_type($html, "audio/x-m4a"), "audio/mp4");
+        xassert(Mimetype::disposition_inline("audio/x-m4a"));
+    }
+
+    function test_mp4_tracks_set_type() {
+        $audio = self::mp4_header(pack("N", 5000), pack("N", 5000));
+        $video = str_replace("soun", "vide", $audio);
+        $m4a = str_replace("isom\0\0\0\0", "M4A \0\0\0\0", $audio);
+        xassert_eqq(strlen($video), strlen($audio));
+        xassert_eqq(strlen($m4a), strlen($audio));
+        // undeclared: sniffed, then typed by tracks
+        xassert_eqq(Mimetype::content_info($audio)["type"] ?? null, "audio/mp4");
+        xassert_eqq(Mimetype::content_info($video)["type"] ?? null, "video/mp4");
+        xassert_eqq(Mimetype::content_info($m4a)["type"] ?? null, "audio/mp4");
+        // declared: either MP4 type is analyzed and corrected by tracks
+        xassert_eqq(Mimetype::content_info($audio, "video/mp4")["type"] ?? null, "audio/mp4");
+        xassert_eqq(Mimetype::content_info($video, "audio/mp4")["type"] ?? null, "video/mp4");
+        xassert_eqq(Mimetype::content_info($m4a, "audio/mp4")["type"] ?? null, "audio/mp4");
+        xassert_eq(Mimetype::content_info($m4a, "audio/mp4")["duration"] ?? null, 5);
+    }
+
+    function test_mp4_duration() {
+        foreach ([["N", 4], ["J", 8]] as $vx) {
+            $known = pack($vx[0], 5000);
+            $other = pack($vx[0], 7000);
+            $zero = pack($vx[0], 0);
+            $unknown = str_repeat("\xFF", $vx[1]);
+
+            $ci = self::mp4_info(self::mp4_header($known, $unknown));
+            xassert_eqq($ci["type"] ?? null, "audio/mp4");
+            xassert_eq($ci["duration"] ?? null, 5);
+            xassert_eq(self::mp4_info(self::mp4_header($known, $other))["duration"] ?? null, 5);
+            xassert_eq(self::mp4_info(self::mp4_header($unknown, $other))["duration"] ?? null, 7);
+            xassert_eqq(self::mp4_info(self::mp4_header($zero, $other))["duration"] ?? null, 0);
+
+            // unknown everywhere: no duration
+            $ci = self::mp4_info(self::mp4_header($unknown, $unknown));
+            xassert_eqq($ci["type"] ?? null, "audio/mp4");
+            xassert(!array_key_exists("duration", $ci));
+
+            // fragmented movie: track durations are not used
+            xassert_eq(self::mp4_info(self::mp4_header($known, $other, true))["duration"] ?? null, 5);
+            $ci = self::mp4_info(self::mp4_header($unknown, $other, true));
+            xassert_eqq($ci["type"] ?? null, "audio/mp4");
+            xassert(!array_key_exists("duration", $ci));
+        }
+
+        // 64-bit durations with the high bit set are not durations
+        $ci = self::mp4_info(self::mp4_header("\x80" . str_repeat("\0", 7), "\xFE" . str_repeat("\xFF", 7)));
+        xassert(!array_key_exists("duration", $ci));
+    }
+
     function xxx_test_mp4() {
         foreach (glob("/Users/kohler/Downloads/sigcomm23-10_minute_presentation_video/*.mp4") as $f) {
             $mt = ISOVideoMimetype::make_file($f)->set_verbose(true);

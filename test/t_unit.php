@@ -618,6 +618,17 @@ class Unit_Tester {
         xassert_eqq($csv->next_list(), null);
     }
 
+    function test_csv_landmark() {
+        $csv = new CsvParser("0,1,2\n3,4,5\n");
+        $csv->next_list();
+        xassert_eqq($csv->landmark(), "line 1");
+        $csv = new CsvParser("0,1,2\n3,4,5\n");
+        $csv->set_filename("x.csv");
+        $csv->next_list();
+        $csv->next_list();
+        xassert_eqq($csv->landmark(), "x.csv:2");
+    }
+
     function test_csv_next_map() {
         $csv = new CsvParser("0,1,2\n3,4,5\n6,7\n8,9,10\n");
         xassert_array_eqq($csv->next_map(), ["0", "1", "2"]);
@@ -1433,18 +1444,18 @@ class Unit_Tester {
         $noacct = clone $cp;
         $noacct->name = $noacct->user = "hotcrp_testdb_nonexistent";
         xassert_eqq(@$noacct->connect(), null);
-        xassert_eqq($noacct->connect_errno, 1045);
+        xassert_in_eqq($noacct->connect_errno, [1045, 1698]);
         xassert($noacct->per_database_user());
         // a broken shared account
         $sharedacct = clone $cp;
         $sharedacct->user = "hotcrp_nonexistent_user";
         xassert_eqq(@$sharedacct->connect(), null);
-        xassert_eqq($sharedacct->connect_errno, 1045);
+        xassert_in_eqq($sharedacct->connect_errno, [1045, 1698]);
         xassert(!$sharedacct->per_database_user());
         xassert(!$down->missing());
 
-        // 1045 (bad account) means a missing database only for per-database
-        // users; a broken shared account is a server problem
+        // 1045/1698 (bad account) means a missing database only for
+        // per-database users; a broken shared account is a server problem
         $pcp = function ($opt) {
             return Dbl::parse_connection_params($opt);
         };
@@ -1462,9 +1473,11 @@ class Unit_Tester {
             xassert($per->missing());
             xassert($shared->missing());
         }
-        $per->connect_errno = $shared->connect_errno = 1045;
-        xassert($per->missing());
-        xassert(!$shared->missing());
+        foreach ([1045, 1698] as $errno) {
+            $per->connect_errno = $shared->connect_errno = $errno;
+            xassert($per->missing());
+            xassert(!$shared->missing());
+        }
         $per->connect_errno = 2002;
         xassert(!$per->missing());
         xassert($per->transient());
@@ -2262,9 +2275,13 @@ class Unit_Tester {
         $e = str_repeat("é", 60);
         [$t] = $this->check_mark_substring("{$e}XYZ{$e}", 120, 123);
         xassert(str_starts_with($t, "…") && str_ends_with($t, "…"));
-        $z = str_repeat("👩‍👩‍👧", 100);
-        [$t] = $this->check_mark_substring("{$z}KEY{$z}", strlen($z), strlen($z) + 3);
-        xassert(str_starts_with($t, "…") && str_ends_with($t, "…"));
+        // PCRE2 before 10.44 joins adjacent emoji into one `\X` cluster,
+        // even without a zero-width joiner (PCRE2 GitHub issue #410)
+        if (version_compare(strtok(PCRE_VERSION, " "), "10.44", ">=")) {
+            $z = str_repeat("👩‍👩‍👧", 100);
+            [$t] = $this->check_mark_substring("{$z}KEY{$z}", strlen($z), strlen($z) + 3);
+            xassert(str_starts_with($t, "…") && str_ends_with($t, "…"));
+        }
         $c = str_repeat("e\u{0301}", 60);
         $this->check_mark_substring("{$c}\r\n{$c}KEY{$c}", 2 * strlen($c) + 2, 2 * strlen($c) + 5);
     }
@@ -2409,6 +2426,38 @@ class Unit_Tester {
         xassert_eqq(UnicodeHelper::utf8_replace_invalid("ab\xf0\x9d"), "ab\xEF\xBF\xBD");
         xassert_eqq(UnicodeHelper::utf8_replace_invalid("ab\xf0"), "ab\xEF\xBF\xBD");
         xassert_eqq(UnicodeHelper::utf8_replace_invalid("ab\xf0å"), "ab\xEF\xBF\xBDå");
+    }
+
+    function test_utf8_invalid_offset() {
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset(""), false);
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("abå亜𝄞"), false);
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("\xff"), 0);
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("abå\xff"), 4);
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("ab\xc3"), 2);
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("ab\xf0\x9d\x84"), 2);
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("a\xc0\xafb"), 1); // overlong
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("a\xed\xa0\x80b"), 1); // surrogate
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset("a\xf4\x90\x80\x80b"), 1); // > U+10FFFF
+
+        // characters spanning a scan chunk boundary
+        $n = UnicodeHelper::INVALID_OFFSET_CHUNK;
+        foreach (["å", "亜", "𝄞"] as $ch) {
+            for ($k = 1; $k < strlen($ch); ++$k) {
+                $s = str_repeat("a", $n - $k) . $ch;
+                xassert_eqq(UnicodeHelper::utf8_invalid_offset("{$s}\xff"), strlen($s));
+                xassert_eqq(UnicodeHelper::utf8_invalid_offset("{$s}b\xff"), strlen($s) + 1);
+                xassert_eqq(UnicodeHelper::utf8_invalid_offset(substr($s, 0, -1)), $n - $k);
+            }
+        }
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset(str_repeat("a", $n) . "\xff"), $n);
+        xassert_eqq(UnicodeHelper::utf8_invalid_offset(str_repeat("a", $n - 1) . "\xffå"), $n - 1);
+
+        // long inputs work, though each repetition of the scanning regex
+        // counts toward `pcre.backtrack_limit` (with or without PCRE JIT)
+        foreach (["a", "å", "亜", "aå"] as $ch) {
+            $s = str_repeat($ch, intdiv(3 << 20, strlen($ch)));
+            xassert_eqq(UnicodeHelper::utf8_invalid_offset("{$s}\xff"), strlen($s));
+        }
     }
 
     function test_utf8_entities() {
@@ -2909,6 +2958,25 @@ class Unit_Tester {
         xassert_eqq($r("*~", "a~"), 1);
         xassert_eqq($r("*~", "a~b~"), 0);
         xassert_eqq($r("a*#", "ax#y#"), 0);
+    }
+
+    function test_star_text_pregexes_repeated_word() {
+        // a wildcard word can match after a failed attempt on an earlier word
+        $pregex = Text::star_text_pregexes("very *ly");
+        xassert($pregex->match("very quickly"));
+        xassert($pregex->match("very very quickly"));
+        xassert($pregex->match("a very very quickly moving thing"));
+        xassert(!$pregex->match("very very quick"));
+        $pregex = Text::star_text_pregexes("new *s");
+        xassert($pregex->match("New new results"));
+        $pregex = Text::star_text_pregexes("a a*b");
+        xassert($pregex->match("a a aXb"));
+        xassert(!$pregex->match("a a aXc"));
+        $pregex = Text::star_text_pregexes("é é*b");
+        xassert($pregex->match("é é éXb"));
+        $pregex = Text::star_text_pregexes("a*c a*b d");
+        xassert($pregex->match("abc abc aXb d"));
+        xassert(!$pregex->match("abc abc aXb e"));
     }
 
     function test_star_text_pregexes() {

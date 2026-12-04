@@ -1071,8 +1071,8 @@ class UserStatus extends MessageSet {
         }
         if ($user->is_pc_member()
             && $us->conf->has_topics()
-            && !$user->topic_interest_map()
-            && !$us->conf->opt("allowNoTopicInterests")) {
+            && !$us->conf->opt("allowNoTopicInterests")
+            && !$user->topic_interest_map()) {
             $us->warning_at("topics", "<0>Please enter your topic interests");
             $us->inform_at("topics", "<0>We use topic interests to improve the paper assignment process.");
         }
@@ -1322,9 +1322,10 @@ class UserStatus extends MessageSet {
         $this->save_members("");
 
         // Clean up
+        // NB admin modification of enabled user adds first activity
         $old_activity_at = $user->activity_at;
         if ($this->viewer->contactId === $user->contactId
-            || !$user->activity_at /* being modified by an admin counts as activity */) {
+            || (!$user->activity_at && !$user->is_disabled())) {
             $user->mark_activity();
         }
         if (!empty($this->diffs)) {
@@ -1451,7 +1452,8 @@ class UserStatus extends MessageSet {
                 $cflags &= ~Contact::CF_UDISABLED;
             }
         }
-        if (($cflags & Contact::CFM_DISABLEMENT) === Contact::CF_PLACEHOLDER) {
+        if (($cflags & Contact::CFM_DISABLEMENT) === Contact::CF_PLACEHOLDER
+            || ($user->roles & Contact::ROLE_PCLIKE) !== 0) {
             $cflags &= ~Contact::CF_PLACEHOLDER;
         }
         $user->set_prop("cflags", $cflags);
@@ -2055,7 +2057,7 @@ class UserStatus extends MessageSet {
     }
 
     static function print_collaborators(UserStatus $us) {
-        $cd = $us->conf->_i("conflictdef");
+        $cd = $us->conf->_i5("conflictdef");
         $us->cs()->add_section_class("w-text")->print_start_section();
         echo '<h3 class="', $us->control_class("collaborators", "form-h field-title"), '"><label for="collaborators">Collaborators and other affiliations</label></h3>', "\n",
             "<p>List potential conflicts of interest one per line, using parentheses for affiliations and institutions. We may use this information when assigning reviews.<br>Examples: “Ping Yen Zhang (INRIA)”, “All (University College London)”</p>";

@@ -50,6 +50,8 @@ class S3Transfer_Batch {
         Dbl::free($result);
 
         Docstore::$no_touch = true;
+        $ijo = $this->conf->sversion >= 335 ? ", infoJsonOverflow" : "";
+        $dfo = $this->conf->sversion >= 337 ? ", dflags" : "";
         $failures = 0;
         foreach ($dids as $did) {
             if ($activedocs !== null && !isset($activedocs[$did])) {
@@ -57,9 +59,10 @@ class S3Transfer_Batch {
             }
 
             $result = $this->conf->qe_raw("select paperStorageId, paperId, timestamp, mimetype,
-                compression, sha1, documentType, filename, infoJson, paper
+                compression{$dfo}, sha1, documentType, filename, infoJson{$ijo}, paper
                 from PaperStorage where paperStorageId={$did}");
-            $doc = DocumentInfo::fetch($result, $this->conf);
+            // blocked documents are transferred too
+            $doc = DocumentInfo::fetch($result, $this->conf)->with_override_blocked();
             Dbl::free($result);
             if (!$doc->content_available_locally()) {
                 continue;

@@ -248,12 +248,14 @@ class SubmissionRound_Tester {
         xassert(!$this->conf->checked_paper_by_id($this->pid_other)->has_tag("sctag"));
 
         // ...including for new submissions
+        $old_overrides = $this->u_chair->add_overrides(Contact::OVERRIDE_CONFLICT);
         $ps = new PaperStatus($this->u_chair);
         $pid = $ps->save_paper_json((object) [
             "pid" => "new", "title" => "Class paper", "abstract" => "Abstract",
             "authors" => [["name" => "Class Author", "email" => "classauthor@_.com"]],
             "status" => "draft", "reset_tags" => true, "submission_class" => "R2"
         ]);
+        $this->u_chair->set_overrides($old_overrides);
         xassert_paper_status($ps);
         xassert_eqq($this->sround($pid)->tag, "R2");
 
@@ -263,10 +265,27 @@ class SubmissionRound_Tester {
         xassert_eqq($ps->problem_status_at("submission_class"), MessageSet::WARNING);
         xassert($this->sround($this->pid_main)->unnamed);
 
-        // PC members who cannot change tags cannot change the class
+        // PC members who cannot change tags cannot change the class, and are
+        // warned about it unless the class is unchanged
         $ps = new PaperStatus($this->u_estrin);
         xassert($ps->save_paper_json((object) ["pid" => $this->pid_estrin, "submission_class" => ""]));
         xassert_eqq($this->sround($this->pid_estrin)->tag, "R2");
+        xassert_eqq($ps->problem_status_at("submission_class"), MessageSet::WARNING);
+        xassert(!$ps->has_problem_at("tags"));
+        $ps = new PaperStatus($this->u_estrin);
+        xassert($ps->save_paper_json((object) ["pid" => $this->pid_estrin, "submission_class" => "r2"]));
+        xassert(!$ps->has_problem_at("submission_class"));
+        xassert(!$ps->has_problem_at("tags"));
+
+        // ignoring tags does not ignore the class
+        $ps = (new PaperStatus($this->u_chair))->set_include_tags(false);
+        xassert($ps->save_paper_json((object) ["pid" => $this->pid_main, "tags" => ["sctag2"], "submission_class" => "R2"]));
+        xassert_paper_status($ps);
+        xassert_eqq($this->sround($this->pid_main)->tag, "R2");
+        xassert(!$this->conf->checked_paper_by_id($this->pid_main)->has_tag("sctag2"));
+        $ps = new PaperStatus($this->u_chair);
+        xassert($ps->save_paper_json((object) ["pid" => $this->pid_main, "submission_class" => ""]));
+        xassert_paper_status($ps);
     }
 
     function test_round_deadline_behavior() {
@@ -462,5 +481,33 @@ class SubmissionRound_Tester {
         $conf->save_setting("sub_open", $sub_open);
         $conf->save_setting("sub_reg", $sub_reg);
         $conf->save_refresh_setting("sub_sub", $sub_sub);
+    }
+
+    function test_home_deadlines_escape_class_label() {
+        // submission class labels are plain text
+        $sv = SettingValues::make_request($this->u_chair, [
+            "has_submission" => 1,
+            "submission/1/id" => "new",
+            "submission/1/tag" => "Rlabel",
+            "submission/1/label" => "<u>R&D</u>",
+            "submission/1/done" => "@" . (Conf::$now + 10000)
+        ]);
+        xassert($sv->execute());
+        xassert_assign($this->u_chair, "paper,tag\n{$this->pid_estrin},Rlabel\n");
+        $prow = $this->conf->checked_paper_by_id($this->pid_estrin);
+        xassert_eqq($prow->submission_round()->tag, "Rlabel");
+
+        $rc = RenderCapture::make(TestQreq::get_page("index")->set_user($this->u_estrin));
+        xassert($rc->ok());
+        xassert_str_contains($rc->content, " to update &lt;u&gt;R&amp;D&lt;/u&gt; submissions");
+        xassert_not_str_contains($rc->content, "<u>R&D</u>");
+
+        xassert_assign($this->u_chair, "paper,tag\n{$this->pid_estrin},Rlabel#clear\n");
+        $sv = SettingValues::make_request($this->u_chair, [
+            "has_submission" => 1,
+            "submission/1/id" => "Rlabel",
+            "submission/1/delete" => "1"
+        ]);
+        xassert($sv->execute());
     }
 }

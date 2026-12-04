@@ -105,6 +105,7 @@ batch/apitoken.php
 batch/assign.php
 batch/autoassign.php
 batch/backupdb.php
+batch/blockdoc.php
 batch/checkformat.php
 batch/checkinvariants.php
 batch/cli/cli_assign.php
@@ -627,6 +628,7 @@ src/settings/s_subfieldcondition.php
 src/settings/s_subform.php
 src/settings/s_submissions.php
 src/settings/s_tags.php
+src/settings/s_tagemoji.php
 src/settings/s_tagstyle.php
 src/settings/s_topic.php
 src/settings/s_track.php

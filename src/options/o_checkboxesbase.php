@@ -76,8 +76,17 @@ abstract class CheckboxesBase_PaperOption extends PaperOption {
         }
     }
 
-    function value_export_json(PaperValue $ov, PaperExport $pex) {
+    /** @return list<int> */
+    function sorted_value_list(PaperValue $ov) {
         $vs = $ov->value_list();
+        if (count($vs) > 1) {
+            $this->topic_set()->sort($vs);
+        }
+        return $vs;
+    }
+
+    function value_export_json(PaperValue $ov, PaperExport $pex) {
+        $vs = $this->sorted_value_list($ov);
         if (!empty($vs)) {
             $tmap = $this->topic_set();
             $vs = array_map(function ($t) use ($tmap) { return $tmap[$t]; }, $vs);
@@ -97,18 +106,17 @@ abstract class CheckboxesBase_PaperOption extends PaperOption {
         foreach ($this->topic_set() as $tid => $tname) {
             $v = $qreq["{$this->formid}:{$tid}"] ?? "";
             if ($v !== "" && $v !== "0") {
-                $vs[] = $tid;
+                $vs[$tid] = null;
             }
         }
         $v = $qreq[$this->formid] ?? "";
         if ($v !== "" && $v !== "0" && ctype_digit($v)) {
             $tid = intval($v);
-            if ($this->topic_set()->name($tid) !== null
-                && !in_array($tid, $vs, true)) {
-                $vs[] = $tid;
+            if ($this->topic_set()->name($tid) !== null) {
+                $vs[$tid] = null;
             }
         }
-        return PaperValue::make_multi($prow, $this, $vs, array_fill(0, count($vs), null));
+        return PaperValue::make_multi($prow, $this, array_keys($vs), array_values($vs));
     }
 
     function parse_json_user(PaperInfo $prow, $j, Contact $user) {
@@ -134,7 +142,7 @@ abstract class CheckboxesBase_PaperOption extends PaperOption {
         foreach ($j as $tk) {
             if (is_int($tk)) {
                 if (isset($topicset[$tk])) {
-                    $vs[] = $tk;
+                    $vs[$tk] = null;
                 } else {
                     $badvs[] = $tk;
                 }
@@ -143,8 +151,9 @@ abstract class CheckboxesBase_PaperOption extends PaperOption {
             } else if (($tk = trim($tk)) !== "") {
                 $tid = $topicset->find_exact($tk);
                 if ($tid !== null) {
-                    $vs[] = $tid;
-                } else if (empty($tids) && $topicset->auto_add()) {
+                    $vs[$tid] = null;
+                } else if ($topicset->auto_add()
+                           && !$topicset->find_exact_ambiguous()) {
                     $newvs[] = $tk;
                     $topicset->mark_auto_add($tk);
                 } else {
@@ -153,7 +162,7 @@ abstract class CheckboxesBase_PaperOption extends PaperOption {
             }
         }
 
-        $ov = PaperValue::make_multi($prow, $this, $vs, array_fill(0, count($vs), null));
+        $ov = PaperValue::make_multi($prow, $this, array_keys($vs), array_values($vs));
         if (!empty($badvs)) {
             $ov->set_anno("bad_values", $badvs);
         }
@@ -255,11 +264,11 @@ abstract class CheckboxesBase_PaperOption extends PaperOption {
     }
 
     function render(FieldRender $fr, PaperValue $ov) {
-        $vs = $ov->value_list();
+        $vs = $this->sorted_value_list($ov);
         if (empty($vs)) {
             return;
         } else if ($fr->want(FieldRender::CFTEXT)) {
-            $this->render_text($fr, $ov);
+            $this->render_text($fr, $vs);
             return;
         }
         $interests = $this->interests($fr->user);
@@ -285,11 +294,11 @@ abstract class CheckboxesBase_PaperOption extends PaperOption {
         $fr->value_long = true;
     }
 
-    private function render_text(FieldRender $fr, PaperValue $ov) {
-        $interests = $this->interests($fr->user);
+    /** @param list<int> $vs */
+    private function render_text(FieldRender $fr, $vs) {
         $ts = [];
         $topicset = $this->topic_set();
-        foreach ($ov->value_list() as $tid) {
+        foreach ($vs as $tid) {
             $ts[] = $topicset->name($tid);
         }
         $fr->set_text(join("\n", $ts));

@@ -152,7 +152,7 @@ class Authorize_Tester {
         // Step 2: Begin authorization request (Authorize_Page::go without ComponentSet).
         // Mint and confirm share one session, as a single browser would: the
         // code is bound to the session that created it.
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         $state = base48_encode(random_bytes(16));
         $args = [
             "client_id" => $this->_last_client_id,
@@ -665,7 +665,7 @@ class Authorize_Tester {
         $verifier = base48_encode(random_bytes(32));
 
         // Mint and confirm share one session, as a single browser would.
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
 
         // Step 1: Begin authorization request
         $state = base48_encode(random_bytes(16));
@@ -817,7 +817,7 @@ class Authorize_Tester {
         } else if (isset($param["client_id"]) || $this->_qs === null) {
             // a new authorization begins in a fresh browser session; a bare
             // `?code=` re-view reuses the session that minted the code
-            $this->_qs = new MemoryQsession;
+            $this->_qs = MemoryQsession::make();
         }
         $qreq = TestQreq::user_get($user, $param, $this->_qs)->set_page("authorize");
         Qrequest::set_main_request($qreq);
@@ -1230,7 +1230,7 @@ class Authorize_Tester {
     #[RequireClass("Uri\\Rfc3986\\Uri")]
     function test_confirmation_goes_to_the_authenticator() {
         // signed in with a password: the confirmation is asked for on this site
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         UserSecurityEvent::session_user_add($qs, $this->u_chair->email);
         [$how, $url] = $this->authorize_confirm_with_cs($this->max_age_code($qs), $qs);
         xassert_eqq($how, "redirect");
@@ -1248,7 +1248,7 @@ class Authorize_Tester {
         ]]);
         $this->conf->refresh_settings();
         try {
-            $qs = new MemoryQsession;
+            $qs = MemoryQsession::make();
             UserSecurityEvent::session_user_add($qs, $this->u_chair->email);
             $code = $this->max_age_code($qs);
             $sqreq = TestQreq::user_get($this->u_chair, [], $qs);
@@ -1281,7 +1281,7 @@ class Authorize_Tester {
             $u->change_password("confirm-test-password");
             $u = $this->conf->fresh_user_by_email($u->email);
             xassert($u->can_use_password());
-            $qs = new MemoryQsession;
+            $qs = MemoryQsession::make();
             UserSecurityEvent::session_user_add($qs, $u->email);
             $qreq = TestQreq::user_get($u, [], $qs)->set_page("profile");
             Qrequest::set_main_request($qreq);
@@ -1315,7 +1315,7 @@ class Authorize_Tester {
      * attested, so it can still answer a client's `max_age`. */
     function test_roundtrip_does_not_replace_attested_event() {
         $u = $this->u_chair;
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         UserSecurityEvent::session_user_add($qs, $u->email);
         $qreq = TestQreq::user_get($u, [], $qs);
         $use = UserSecurityEvent::make($u->email, UserSecurityEvent::TYPE_OAUTH,
@@ -1359,7 +1359,7 @@ class Authorize_Tester {
         $this->conf->refresh_settings();
         try {
             xassert(!$this->u_chair->can_use_password());
-            $qs = new MemoryQsession;
+            $qs = MemoryQsession::make();
             UserSecurityEvent::session_user_add($qs, $this->u_chair->email);
             $code = $this->max_age_code($qs);
             $sqreq = TestQreq::user_get($this->u_chair, [], $qs);
@@ -1414,7 +1414,7 @@ class Authorize_Tester {
      * configured on the site. */
     #[RequireClass("Uri\\Rfc3986\\Uri")]
     function test_unconfirmable_account_is_not_a_dead_end() {
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         UserSecurityEvent::session_user_add($qs, $this->u_chair->email);
         $code = $this->max_age_code($qs);
 
@@ -1443,7 +1443,7 @@ class Authorize_Tester {
      * refused as a selection the user has to make. */
     #[RequireClass("Uri\\Rfc3986\\Uri")]
     function test_prompt_none_addresses_a_hinted_account() {
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         UserSecurityEvent::session_user_add($qs, $this->u_chair->email);
         $uindex = UserSecurityEvent::session_user_add($qs, $this->u_mgbaker->email);
         xassert($uindex > 0);
@@ -1485,7 +1485,7 @@ class Authorize_Tester {
     #[RequireClass("Uri\\Rfc3986\\Uri")]
     function test_confirmation_resumes_a_bot_consent() {
         $bot = $this->make_bot("resumebot@" . Contact::BOT_EMAIL_DOMAIN);
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         $param = [
             "client_id" => "confclient",
             "redirect_uri" => "https://conf1.example.com/cb",
@@ -1529,7 +1529,7 @@ class Authorize_Tester {
      * lands the confirmation. */
     #[RequireClass("Uri\\Rfc3986\\Uri")]
     function test_confirmation_resumes_the_consented_scope() {
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         $param = [
             "client_id" => "confclient",
             "redirect_uri" => "https://conf1.example.com/cb",
@@ -1569,7 +1569,7 @@ class Authorize_Tester {
     #[RequireClass("Uri\\Rfc3986\\Uri")]
     function test_silent_consent_cannot_name_a_different_grantee() {
         $bot = $this->make_bot("silentbot@" . Contact::BOT_EMAIL_DOMAIN);
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         $param = [
             "client_id" => "confclient",
             "redirect_uri" => "https://conf1.example.com/cb",
@@ -1606,7 +1606,7 @@ class Authorize_Tester {
      * on a site that would otherwise have to show a consent page. */
     #[RequireClass("Uri\\Rfc3986\\Uri")]
     function test_prompt_none_uses_a_recorded_authorization() {
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         $param = [
             "client_id" => "confclient",
             "redirect_uri" => "https://conf1.example.com/cb",
@@ -2142,8 +2142,9 @@ class Authorize_Tester {
             try {
                 $meth->invoke($ap);
             } finally {
-                return ob_get_clean();
+                $t = ob_get_clean();
             }
+            return $t;
         };
 
         // a loopback destination is described as the user's own computer
@@ -2303,7 +2304,7 @@ class Authorize_Tester {
         $jr = call_api("=oauthregister", $this->u_empty,
             TestQreq::post_json(["redirect_uris" => ["https://dro.com/"]]));
         xassert(isset($jr->client_id));
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         $qreq = TestQreq::user_get($this->u_chair, [
             "client_id" => $jr->client_id, "redirect_uri" => "https://dro.com/",
             "response_type" => "code", "state" => "S", "scope" => "read"
@@ -2361,7 +2362,7 @@ class Authorize_Tester {
         ];
 
         // session A mints a code
-        $qsA = new MemoryQsession;
+        $qsA = MemoryQsession::make();
         $qreq = TestQreq::user_get($this->u_chair, $args, $qsA)->set_page("authorize");
         Qrequest::set_main_request($qreq);
         $code = null;
@@ -2373,7 +2374,7 @@ class Authorize_Tester {
         xassert_neqq($code, null);
 
         // a different signed-in session cannot even view the code's consent page
-        $qsB = new MemoryQsession;
+        $qsB = MemoryQsession::make();
         $gqB = TestQreq::user_get($this->u_chair, ["code" => $code], $qsB)->set_page("authorize");
         Qrequest::set_main_request($gqB);
         xassert(!$this->authconfirm_redirects($gqB));
@@ -2408,7 +2409,7 @@ class Authorize_Tester {
             $jr = call_api("=oauthregister", $this->u_empty,
                 TestQreq::post_json(["redirect_uris" => ["https://dall.com/"]]));
             xassert(isset($jr->client_id));
-            $qs = new MemoryQsession;
+            $qs = MemoryQsession::make();
             $qreq = TestQreq::user_get($this->u_chair, [
                 "client_id" => $jr->client_id, "redirect_uri" => "https://dall.com/",
                 "response_type" => "code", "state" => "S", "scope" => "read"
@@ -2526,7 +2527,7 @@ class Authorize_Tester {
         // once this session has consented to the client at this redirect URI,
         // the user has vouched for the destination, so a silent request's
         // error goes back to the client
-        $qs = new MemoryQsession;
+        $qs = MemoryQsession::make();
         unset($param["prompt"]);
         [$how, $code] = $this->authorize_run($param, $qs);
         xassert_eqq($how, "code");
@@ -3117,6 +3118,232 @@ class Authorize_Tester {
         }
     }
 
+    /** Several sites can share one `redirect_uri`: the site it names forwards
+     * each authorization response, unprocessed, to the site that made the
+     * request, which signs the user in under its own rules. */
+    function test_inbound_signin_forwarded() {
+        $origin = "https://conf.example.com/conf28/";
+        $shared = "https://conf.example.com/shared/";
+        $this->conf->set_opt("oAuthProviders", [(object) [
+            "name" => "p", "client_id" => "C", "client_secret" => "S",
+            "issuer" => "https://idp.example.com",
+            "auth_uri" => "https://idp.example.com/auth",
+            "token_uri" => "https://idp.example.com/token",
+            "redirect_uri" => "{$shared}oauth"
+        ]]);
+        $this->conf->refresh_settings();
+        $old_paper_site = $this->conf->opt("paperSite");
+        $email = "oauth-forwarded@hotcrp-oauth.org";
+        $nonces = [];
+
+        // start a sign-in at `$origin`; return the provider's parameters
+        $start = function () use ($origin, &$nonces) {
+            $this->conf->set_opt("paperSite", $origin);
+            $q1 = TestQreq::user_get($this->u_empty, ["authtype" => "p"])
+                ->set_page("oauth");
+            Qrequest::set_main_request($q1);
+            $ap = [];
+            try {
+                (new HotCRP\OAuth_Page($this->u_empty, $q1))->start();
+            } catch (Redirection $redir) {
+                parse_str(parse_url($redir->url, PHP_URL_QUERY) ?? "", $ap);
+            }
+            $nonces[] = $ap["nonce"] ?? "";
+            return [$ap, $q1->qsession()];
+        };
+        // deliver a provider response to `$shared`; return where it redirects
+        $deliver = function ($param, $qs) use ($shared) {
+            $this->conf->set_opt("paperSite", $shared);
+            $q = TestQreq::user_get($this->u_empty, $param, $qs)->set_page("oauth");
+            Qrequest::set_main_request($q);
+            try {
+                HotCRP\OAuth_Page::go($this->u_empty, $q);
+            } catch (Redirection $redir) {
+                return $redir->url;
+            }
+            return null;
+        };
+
+        try {
+            list($ap, $qs) = $start();
+            $tok = TokenInfo::find_from($ap["state"], $this->conf, !!$this->conf->contactdb());
+            xassert_eqq(rtrim($tok->data("site_uri"), "/") . "/", $origin);
+
+            // the shared site forwards the response to the origin, untouched;
+            // parameters outside the response are not forwarded
+            $url = $deliver(["code" => "CODE", "state" => $ap["state"], "extra" => "x"], $qs);
+            xassert_eqq($url, "{$origin}oauth?code=CODE&state=" . urlencode($ap["state"]) . "&forwarded=1");
+            $tok = TokenInfo::find_from($ap["state"], $this->conf, !!$this->conf->contactdb());
+            xassert($tok && $tok->is_active());
+            xassert_eqq($this->conf->fresh_user_by_email($email), null);
+
+            // a response marked as forwarded is not forwarded again
+            $this->conf->set_opt("paperSite", $shared);
+            $q = TestQreq::user_get($this->u_empty, ["code" => "CODE", "state" => $ap["state"], "forwarded" => "1"], $qs)->set_page("oauth");
+            xassert_eqq((new HotCRP\OAuth_Page($this->u_empty, $q))->forward_response(), null);
+
+            // the origin signs the user in
+            HotCRP\OAuth_Page::$fetch_function = function ($authi, $param) use ($ap, $email) {
+                xassert_eqq($param["redirect_uri"] ?? null, "https://conf.example.com/shared/oauth");
+                $idt = HotCRP\JWTParser::make_plaintext((object) [
+                    "iss" => "https://idp.example.com", "aud" => "C",
+                    "exp" => Conf::$now + 600, "iat" => Conf::$now,
+                    "nonce" => $ap["nonce"], "sub" => "u2",
+                    "email" => $email, "email_verified" => true
+                ]);
+                return [200, json_encode(["id_token" => $idt])];
+            };
+            parse_str(parse_url($url, PHP_URL_QUERY) ?? "", $fp);
+            $_COOKIE["hotcrp-oauth-nonce-" . $ap["nonce"]] = "1";
+            $this->conf->set_opt("paperSite", $origin);
+            $q2 = TestQreq::user_get($this->u_empty, $fp, $qs)->set_page("oauth");
+            Qrequest::set_main_request($q2);
+            xassert_eqq((new HotCRP\OAuth_Page($this->u_empty, $q2))->forward_response(), null);
+            $oap = new HotCRP\OAuth_Page($this->u_empty, $q2);
+            $oap->response();
+            xassert($oap->success);
+            xassert_eqq($oap->email, $email);
+            xassert_neqq($this->conf->fresh_user_by_email($email), null);
+
+            // provider errors are forwarded too
+            list($ap, $qs) = $start();
+            $url = $deliver(["error" => "access_denied", "error_description" => "No way", "state" => $ap["state"]], $qs);
+            xassert_eqq($url, "{$origin}oauth?state=" . urlencode($ap["state"]) . "&error=access_denied&error_description=No%20way&forwarded=1");
+
+            // a response for this site, or for no known request, is handled here
+            list($ap, $qs) = $start();
+            $q = TestQreq::user_get($this->u_empty, ["code" => "CODE", "state" => $ap["state"]], $qs)->set_page("oauth");
+            xassert_eqq((new HotCRP\OAuth_Page($this->u_empty, $q))->forward_response(), null);
+            $this->conf->set_opt("paperSite", $shared);
+            $q = TestQreq::user_get($this->u_empty, ["code" => "CODE", "state" => "hcoaNOSUCHTOKEN"], $qs)->set_page("oauth");
+            xassert_eqq((new HotCRP\OAuth_Page($this->u_empty, $q))->forward_response(), null);
+        } finally {
+            HotCRP\OAuth_Page::$fetch_function = null;
+            foreach ($nonces as $n) {
+                unset($_COOKIE["hotcrp-oauth-nonce-{$n}"]);
+            }
+            $this->conf->set_opt("paperSite", $old_paper_site);
+            $this->conf->set_opt("oAuthProviders", null);
+            $this->conf->refresh_settings();
+        }
+    }
+
+    /** A sign-in request whose site URL came from the request's `Host`
+     * header, rather than from configuration, is never forwarded: an
+     * attacker could forge that header to receive a victim's authorization
+     * code. Nor is it a redirect destination for another site. */
+    function test_inbound_signin_not_forwarded_to_host_header_site() {
+        $shared = "https://conf.example.com/shared/";
+        $nav_site = "https://hotcrp-test.invalid/"; // the test request's host
+        $this->conf->set_opt("oAuthProviders", [(object) [
+            "name" => "p", "client_id" => "C", "client_secret" => "S",
+            "issuer" => "https://idp.example.com",
+            "auth_uri" => "https://idp.example.com/auth",
+            "token_uri" => "https://idp.example.com/token",
+            "redirect_uri" => "{$shared}oauth"
+        ]]);
+        $this->conf->refresh_settings();
+        $old_paper_site = $this->conf->opt("paperSite");
+        $old_default_site = $this->conf->opt("defaultPaperSite");
+        $nonces = [];
+
+        // start a sign-in with no `paperSite`, so its URL comes from the request
+        $start = function ($default_site) use (&$nonces) {
+            $this->conf->set_opt("paperSite", null);
+            $this->conf->set_opt("defaultPaperSite", $default_site);
+            $q1 = TestQreq::user_get($this->u_empty, ["authtype" => "p"])->set_page("oauth");
+            Qrequest::set_main_request($q1);
+            $ap = [];
+            try {
+                (new HotCRP\OAuth_Page($this->u_empty, $q1))->start();
+            } catch (Redirection $redir) {
+                parse_str(parse_url($redir->url, PHP_URL_QUERY) ?? "", $ap);
+            }
+            $nonces[] = $ap["nonce"] ?? "";
+            return $ap;
+        };
+
+        try {
+            // the request's host differs from the configured site URL
+            // (as with a forged `Host`): the request is not trusted
+            $ap = $start("https://conf.example.com/conf28/");
+            $tok = TokenInfo::find_from($ap["state"], $this->conf, !!$this->conf->contactdb());
+            xassert_eqq(rtrim($tok->data("site_uri"), "/") . "/", $nav_site);
+            xassert_eqq($tok->data("site_trusted"), null);
+            // (in tests, every request shares one host; make the forged one
+            // differ from the shared site's)
+            $tok->change_data("site_uri", "https://attacker.example/conf28")->update();
+
+            // a victim's browser delivers a response to the shared site,
+            // in the victim's own session: it is not forwarded, and the
+            // redirect that follows stays off the request's host
+            $this->conf->set_opt("paperSite", $shared);
+            $q = TestQreq::user_get($this->u_empty, ["code" => "VICTIMCODE", "state" => $ap["state"]])->set_page("oauth");
+            Qrequest::set_main_request($q);
+            xassert_eqq((new HotCRP\OAuth_Page($this->u_empty, $q))->forward_response(), null);
+            $url = null;
+            $old_test_mode = Navigation::$test_mode;
+            Navigation::$test_mode = 2;
+            ob_start();
+            try {
+                HotCRP\OAuth_Page::go($this->u_empty, $q);
+            } catch (Redirection $redir) {
+                $url = $redir->url;
+            } finally {
+                ob_end_clean();
+                Navigation::$test_mode = $old_test_mode;
+                $this->conf->claim_saved_messages();
+            }
+            xassert_neqq($url, null);
+            xassert(!str_contains($url ?? "", "VICTIMCODE"));
+            xassert(!str_contains($url ?? "", "attacker.example"));
+
+            // a request URL that matches the configured site URL is trusted
+            $ap = $start($nav_site);
+            $tok = TokenInfo::find_from($ap["state"], $this->conf, !!$this->conf->contactdb());
+            xassert_eqq($tok->data("site_trusted"), true);
+            $this->conf->set_opt("paperSite", $shared);
+            $q = TestQreq::user_get($this->u_empty, ["code" => "CODE", "state" => $ap["state"]])->set_page("oauth");
+            xassert_str_starts_with((new HotCRP\OAuth_Page($this->u_empty, $q))->forward_response() ?? "", "{$nav_site}oauth?");
+        } finally {
+            foreach ($nonces as $n) {
+                unset($_COOKIE["hotcrp-oauth-nonce-{$n}"]);
+            }
+            $this->conf->set_opt("paperSite", $old_paper_site);
+            $this->conf->set_opt("defaultPaperSite", $old_default_site);
+            $this->conf->set_opt("oAuthProviders", null);
+            $this->conf->refresh_settings();
+        }
+    }
+
+    /** A sign-in's nonce cookie is scoped to the site that will process the
+     * response: the requesting site if the response can be forwarded there,
+     * and otherwise the site named by `redirect_uri`. */
+    function test_oauth_nonce_cookie_path() {
+        $this->conf->set_opt("oAuthProviders", [(object) [
+            "name" => "p", "client_id" => "C", "client_secret" => "S",
+            "auth_uri" => "https://idp.example.com/auth",
+            "token_uri" => "https://idp.example.com/token",
+            "redirect_uri" => "https://conf.example.com/shared/oauth"
+        ]]);
+        $this->conf->refresh_settings();
+        try {
+            $authi = HotCRP\OAuthProvider::find($this->conf, "p");
+            $path = function ($tokdata) use ($authi) {
+                return HotCRP\OAuth_Page::nonce_cookie_path($authi, $tokdata);
+            };
+            xassert_eqq($path(["site_uri" => "https://conf.example.com/conf28", "site_trusted" => true]), "/conf28/");
+            xassert_eqq($path(["site_uri" => "https://conf.example.com/conf28/", "site_trusted" => true]), "/conf28/");
+            xassert_eqq($path(["site_uri" => "https://conf28.example.com", "site_trusted" => true]), "/");
+            // an untrusted request's response is processed where it arrives
+            xassert_eqq($path(["site_uri" => "https://conf.example.com/conf28"]), "/shared/");
+            xassert_eqq($path(["site_uri" => "https://conf.example.com/shared"]), "/shared/");
+        } finally {
+            $this->conf->set_opt("oAuthProviders", null);
+            $this->conf->refresh_settings();
+        }
+    }
+
     /** Pages that authenticate a user or authorize a client must not be
      * framable (RFC 9700 §4.16). A site that sets its own
      * `httpContentSecurityPolicy` — for a `script-src`, say — must not thereby
@@ -3644,7 +3871,7 @@ class Authorize_Tester {
         $u = $this->u_chair;
         try {
             xassert(!$u->can_use_password());
-            $qs = new MemoryQsession;
+            $qs = MemoryQsession::make();
             UserSecurityEvent::session_user_add($qs, $u->email);
             $qreq = TestQreq::user_get($u, [], $qs)->set_page("profile");
             Qrequest::set_main_request($qreq);
@@ -3749,7 +3976,7 @@ class Authorize_Tester {
             "client_id" => "confclient", "redirect_uri" => "https://conf1.example.com/cb",
             "response_type" => "code", "state" => "S", "scope" => "read", "prompt" => "none"
         ];
-        $qs = new MemoryQsession("emptyslot", ["us" => ["", $this->u_chair->email], "u" => $this->u_chair->email]);
+        $qs = MemoryQsession::make("emptyslot", ["us" => ["", $this->u_chair->email], "u" => $this->u_chair->email]);
         [$how, $url] = $this->authorize_outcome($param, $this->u_empty, $qs);
         xassert_eqq($how, "redirect");
         xassert_str_ends_with(parse_url($url ?? "", PHP_URL_PATH) ?? "", "u/1/authorize");
@@ -3803,6 +4030,36 @@ class Authorize_Tester {
             $this->conf->set_opt("oAuthProviders", null);
             $this->conf->refresh_settings();
             $this->conf->qe("delete from ContactInfo where email=?", $email);
+        }
+    }
+
+    /** When an unverified email blocks a sign-in, a site that is still being
+     * set up, or a site administrator, also learns how to configure the
+     * provider to accept such emails. Others do not. */
+    function test_oauth_unverified_email_admin_note() {
+        $note = function ($email) {
+            [$ok, , , $ml] = $this->oauth_signin($email, [], null, null, ["email_verified" => null]);
+            xassert(!$ok);
+            xassert_str_contains(json_encode($ml), "verified email");
+            return str_contains(json_encode($ml), "allow_unverified_email");
+        };
+        $nobody = "unverified-nobody@hotcrp-oauth.org";
+        $old_setup = $this->conf->setting("setupPhase");
+        try {
+            $this->set_test_oauth_provider();
+            xassert($this->u_chair->privChair);
+            xassert($note($this->u_chair->email));
+            xassert(!$this->u_mgbaker->privChair);
+            xassert(!$note($this->u_mgbaker->email));
+            xassert(!$note($nobody));
+
+            $this->conf->save_setting("setupPhase", 1);
+            xassert($note($nobody));
+        } finally {
+            $this->conf->save_setting("setupPhase", $old_setup);
+            $this->conf->set_opt("oAuthProviders", null);
+            $this->conf->refresh_settings();
+            $this->conf->qe("delete from ContactInfo where email=?", $nobody);
         }
     }
 
@@ -3985,7 +4242,7 @@ class Authorize_Tester {
         $this->conf->refresh_settings();
 
         $authorize = function ($rest) {
-            $this->_qs = new MemoryQsession;
+            $this->_qs = MemoryQsession::make();
             $qreq = TestQreq::user_get($this->u_chair, $rest + [
                 "client_id" => "nosecret-client",
                 "redirect_uri" => "https://nosecret.example.com/cb",
@@ -5144,7 +5401,7 @@ class Authorize_Tester {
      * @return array{UserStatus,Qrequest} */
     private function developer_us($user, $req = []) {
         $qreq = (new Qrequest("POST", $req))->approve_token();
-        $qreq->set_conf($this->conf)->set_qsession(new MemoryQsession);
+        $qreq->set_conf($this->conf)->set_qsession(MemoryQsession::make());
         UserSecurityEvent::session_user_add($qreq->qsession(), $user->email);
         UserSecurityEvent::make($user->email)
             ->set_reason(UserSecurityEvent::REASON_REAUTH)
@@ -5408,7 +5665,7 @@ class Authorize_Tester {
      * @return ?string */
     private function authorization_code($client_id, $redirect_uri, $user, $scope = "read") {
         // mint in a fresh browser session; the confirm step reuses it
-        $this->_qs = new MemoryQsession;
+        $this->_qs = MemoryQsession::make();
         $qreq = TestQreq::user_get($user, [
             "client_id" => $client_id, "redirect_uri" => $redirect_uri,
             "response_type" => "code", "state" => "S", "scope" => $scope
@@ -5595,7 +5852,7 @@ class Authorize_Tester {
             "grant/1/id" => "L." . $this->_last_client_id,
             "grant/1/delete" => 1
         ]))->approve_token();
-        $qreq->set_qsession(new MemoryQsession);
+        $qreq->set_qsession(MemoryQsession::make());
         UserSecurityEvent::session_user_add($qreq->qsession(), $email);
         UserSecurityEvent::make($email)
             ->set_reason(UserSecurityEvent::REASON_REAUTH)

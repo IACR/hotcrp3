@@ -503,6 +503,65 @@ class Mailer_Tester {
         $conf->set_opt("emailCc", $old_cc);
     }
 
+    function test_unconfigurable_cc_reply_to_cannot_be_overridden() {
+        $conf = $this->conf;
+        $chair = $conf->checked_user_by_email("chair@_.com");
+        $old_cc = $conf->opt("emailCc");
+        $old_reply_to = $conf->opt("emailReplyTo");
+        $old_si = $conf->opt("settingInfo");
+        $conf->set_opt("emailCc", "archive@example.invalid");
+        $conf->set_opt("emailReplyTo", "chairs@example.invalid");
+        $args = ["cc" => "victim@example.invalid", "reply-to" => "spam@example.invalid"];
+
+        $qreq = (new Qrequest("POST", $args))->set_user($chair)->approve_token();
+        MailSender::clean_request($qreq);
+        xassert(MailSender::can_edit_header($chair, "cc"));
+        xassert_eqq($qreq->cc, "victim@example.invalid");
+        xassert_eqq($qreq["reply-to"], "spam@example.invalid");
+
+        $conf->set_opt("settingInfo", array_merge($old_si ?? [], ['[
+            {"name": "email_default_cc", "merge": true, "configurable": false},
+            {"name": "email_default_reply_to", "merge": true, "configurable": false}
+        ]']));
+        $conf->_setting_info = null;
+        xassert(!MailSender::can_edit_header($chair, "cc"));
+        xassert(!MailSender::can_edit_header($chair, "reply-to"));
+        $qreq = (new Qrequest("POST", $args))->set_user($chair)->approve_token();
+        MailSender::clean_request($qreq);
+        xassert_eqq($qreq->cc, "archive@example.invalid");
+        xassert_eqq($qreq["reply-to"], "chairs@example.invalid");
+
+        $conf->set_opt("settingInfo", $old_si);
+        $conf->_setting_info = null;
+        $conf->set_opt("emailCc", $old_cc);
+        $conf->set_opt("emailReplyTo", $old_reply_to);
+    }
+
+    function test_cc_skips_users_who_cannot_receive_mail() {
+        $conf = $this->conf;
+        $sender = $conf->ensure_user_by_email("ccsender@confirmed.org", 0);
+        $victim = $conf->ensure_user_by_email("ccvictim@unconfirmed.org");
+        xassert(!$sender->is_unconfirmed());
+        xassert($victim->is_unconfirmed());
+        $old_seu = $conf->opt("sendEmailUnconfirmed");
+        $tmpl = ["subject" => "S", "body" => "hi"];
+        $rest = ["requester_contact" => $sender, "other_contact" => $victim, "no_error_quit" => true];
+
+        $conf->set_opt("sendEmailUnconfirmed", null);
+        $prep = HotCRPMailer::prepare_to($sender, $tmpl, $rest + ["cc" => "{{REQUESTER}}, {{OTHERUSER}}"]);
+        xassert_str_contains($prep->headers["cc"] ?? "", "ccvictim@unconfirmed.org");
+
+        $conf->set_opt("sendEmailUnconfirmed", false);
+        $prep = HotCRPMailer::prepare_to($sender, $tmpl, $rest + ["cc" => "{{REQUESTER}}, {{OTHERUSER}}"]);
+        xassert_str_contains($prep->headers["cc"] ?? "", "ccsender@confirmed.org");
+        xassert_not_str_contains($prep->headers["cc"] ?? "", "ccvictim");
+        $prep = HotCRPMailer::prepare_to($sender, $tmpl, $rest + ["bcc" => "{{OTHERUSER}}"]);
+        xassert(!isset($prep->headers["bcc"]));
+        xassert(!$prep->has_error());
+
+        $conf->set_opt("sendEmailUnconfirmed", $old_seu);
+    }
+
     function test_censored_comment_expansion() {
         $conf = $this->conf;
         $chair = $conf->checked_user_by_email("chair@_.com");
@@ -1412,6 +1471,87 @@ class Mailer_Tester {
         MailChecker::clear();
     }
 
+    /** The review assignment notification sends each PC reviewer one
+     * message, however many new assignments they have (#447). Keywords that
+     * aren't paper-specific don't split mail by paper, but paper-specific
+     * keywords do. */
+    function test_new_assignment_mail_one_message_per_reviewer() {
+        $conf = $this->conf;
+        $chair = $conf->checked_user_by_email("chair@_.com");
+        $ra = $conf->checked_user_by_email("marina@poema.ru");
+        $rb = $conf->checked_user_by_email("lixia@cs.ucla.edu");
+        $old = ["rev_open" => $conf->setting("rev_open"), "viewrevid" => $conf->setting("viewrevid")];
+        $conf->save_refresh_setting("rev_open", 1);
+        $conf->save_refresh_setting("viewrevid", 1);
+        $pids = [];
+        foreach ($conf->paper_set(["where" => "timeSubmitted>0"], $chair) as $prow) {
+            if (!$prow->has_conflict($ra) && !$prow->has_conflict($rb)
+                && !$prow->review_by_user($ra) && !$prow->review_by_user($rb)) {
+                $pids[] = $prow->paperId;
+                if (count($pids) === 2) {
+                    break;
+                }
+            }
+        }
+        xassert_eqq(count($pids), 2);
+        $assignments = "paper,action,user\n";
+        foreach ($pids as $pid) {
+            $assignments .= "{$pid},primary,{$ra->email}\n{$pid},primary,{$rb->email}\n";
+        }
+        xassert_assign($chair, $assignments);
+
+        $body = $conf->mail_template("newpcrev", true)->body;
+        xassert_str_contains($body, "{{ASSIGNMENTS}}");
+        $counts = array_count_values(array_merge(...$this->send_mail_tool($chair, "newpcrev", $pids, $body)));
+        xassert_eqq($counts[$ra->email] ?? 0, 1);
+        xassert_eqq($counts[$rb->email] ?? 0, 1);
+
+        $sent = $this->send_mail_tool($chair, "uncpcrev", $pids, "Dear {{NAME}},\n\nDeadline: {{REVIEWDEADLINE}}\n");
+        $counts = array_count_values(array_merge(...$sent));
+        xassert_eqq($counts[$ra->email] ?? 0, 1);
+        xassert_eqq($counts[$rb->email] ?? 0, 1);
+
+        // one message per paper, shared by the paper's reviewers
+        $sent = $this->send_mail_tool($chair, "pcrev", $pids, "Dear reviewer,\n\nA note about {{TITLE}}.\n");
+        $together = 0;
+        foreach ($sent as $emails) {
+            if (in_array($ra->email, $emails, true)) {
+                xassert_in_eqq($rb->email, $emails);
+                ++$together;
+            }
+        }
+        xassert_eqq($together, 2);
+
+        $conf->qe("delete from PaperReview where paperId?a and contactId?a", $pids, [$ra->contactId, $rb->contactId]);
+        foreach ($old as $k => $v) {
+            $conf->save_refresh_setting($k, $v);
+        }
+        MailChecker::clear();
+    }
+
+    /** Submission-field keywords are paper-specific; unrecognized keywords
+     * are not, and stay unexpanded. */
+    function test_paper_specific_keywords() {
+        $conf = $this->conf;
+        $chair = $conf->checked_user_by_email("chair@_.com");
+        $prep = function ($body, $prow = null) use ($chair) {
+            return HotCRPMailer::prepare_to($chair, ["subject" => "S", "body" => $body], ["prow" => $prow]);
+        };
+        xassert(!$prep("{{NAME}} {{ASSIGNMENTS}} {{REVIEWDEADLINE}}")->paper_specific());
+        xassert($prep("{{IF(TITLE)}}x{{ENDIF}}")->paper_specific());
+        xassert($prep("{{Calories}}")->paper_specific());
+        $p = $prep("{{Foo}} {{IF(Foo)}}x{{ENDIF}}");
+        xassert(!$p->paper_specific());
+        xassert_eqq($p->body, "{{Foo}} {{IF(Foo)}}x{{ENDIF}}\n");
+
+        $prow = $conf->checked_paper_by_id(1);
+        $cal = $prow->option(1)->value;
+        xassert_neqq($cal, null);
+        $p = $prep("Calories: {{Calories}}\n", $prow);
+        xassert($p->paper_specific());
+        xassert_eqq($p->body, "Calories: {$cal}\n");
+    }
+
     #[RequirePhp("8.5")]
     function test_conditional_expansion_long_whitespace() {
         // a long run of whitespace followed by many conditionals expands in
@@ -1452,5 +1592,27 @@ class Mailer_Tester {
         $fb = $this->preview_feedback($chair, "pc", ["body" => $t]);
         xassert_str_contains($fb, "Too many nested {{IF}}s");
         MailChecker::clear();
+    }
+
+    function test_recipient_unparse_escapes_decision_name() {
+        // decision names are plain text; `MailRecipients::unparse` is HTML
+        $conf = $this->conf;
+        $chair = $conf->checked_user_by_email("chair@_.com");
+        $outcome_map = $conf->setting("outcome_map");
+        $outcome_map_data = $conf->setting_data("outcome_map");
+        $ndecisions = count($conf->decision_set());
+        try {
+            $sv = (new SettingValues($chair))->set_use_req(true);
+            $sv->add_json_string('{"decision":[{"id":"new","name":"Maybe <b>later</b>","category":"maybe"}]}');
+            xassert($sv->execute());
+
+            $mr = (new MailRecipients($chair))->set_recipients("dec:Maybe <b>later</b>");
+            xassert(!$mr->has_error());
+            xassert_eqq($mr->recipient_description("dec:Maybe <b>later</b>"), "Contact authors of Maybe <b>later</b> papers");
+            xassert_eqq($mr->unparse(), "Contact authors of Maybe &lt;b&gt;later&lt;/b&gt; papers");
+        } finally {
+            $conf->save_refresh_setting("outcome_map", $outcome_map, $outcome_map_data);
+        }
+        xassert_eqq(count($conf->decision_set()), $ndecisions);
     }
 }

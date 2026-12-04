@@ -132,6 +132,31 @@ class DocumentBasics_Tester {
         xassert_eqq(Conf::$blocked_time, $blocked);
     }
 
+    function test_curl_s3_copy_timeout() {
+        if (!function_exists("curl_init")) {
+            return;
+        }
+        $s3 = S3_Tester::make_offline()->set_result_class("CurlS3Result");
+
+        // S3 copies without sending data, so a copy’s timeout scales with
+        // the object’s size
+        $s3r = $s3->start_copy("src.pdf", "dst.pdf", 444 << 20);
+        assert($s3r instanceof CurlS3Result);
+        xassert_ge($s3r->timeout(), 100);
+        xassert_ge($s3r->timeout(2), 100);
+
+        $s3r = $s3->start_copy("src.pdf", "dst.pdf", 1000);
+        assert($s3r instanceof CurlS3Result);
+        xassert_eqq($s3r->timeout(), 6);
+
+        // unknown size gets more than the minimum
+        $s3r = $s3->start_copy("src.pdf", "dst.pdf", -1);
+        assert($s3r instanceof CurlS3Result);
+        xassert_gt($s3r->timeout(), 6);
+
+        $s3->set_result_class("Offline_S3Result");
+    }
+
     /** Sign the AWS SigV4 documentation example with $key and $secret.
      * @param string $key
      * @param string $secret
@@ -368,6 +393,21 @@ class DocumentBasics_Tester {
         xassert_eqq($ufns[0], "same.pdf");
         xassert_eqq($ufns[4999], "same (4999).pdf");
         xassert_eqq(count(array_unique($ufns)), 5000);
+    }
+
+    function test_media_duration_prop() {
+        // a media document's duration is stored, in tenths of a second, as npages
+        $s = Mimetype_Tester::mp4_header(pack("J", 5000), pack("J", 7000));
+        $doc = DocumentInfo::make_content($this->conf, $s, "video/mp4");
+        xassert_eqq($doc->mimetype, "audio/mp4");
+        xassert_eqq($doc->prop_update(), ["npages" => 50]);
+
+        // an unknown duration is not stored
+        $unknown = str_repeat("\xFF", 8);
+        $s = Mimetype_Tester::mp4_header($unknown, $unknown);
+        $doc = DocumentInfo::make_content($this->conf, $s, "video/mp4");
+        xassert_eqq($doc->mimetype, "audio/mp4");
+        xassert_eqq($doc->prop_update(), []);
     }
 
     function test_save_prop_columns_and_metadata() {
@@ -845,6 +885,19 @@ class DocumentBasics_Tester {
                 xassert_eqq($j["pid"], 1);
                 xassert_eqq($j["dt"], $x[1]);
                 xassert_eqq($j["attachment"] ?? null, $x[2]);
+            }
+
+            // compound extensions are not part of the field name
+            foreach ([
+                ["paper1.tar.zst", DTYPE_SUBMISSION],
+                ["final1.csv.gz", DTYPE_FINAL],
+                ["paper1-appendix_2.tar.zst", 2],
+                ["paper1-paper_v_1.5_slides.tar.zst", 3],
+                ["paper1-d_1._pdf_paper.tar.gz", 1]
+            ] as $x) {
+                $j = (new DocumentRequest(["doc" => $x[0]], $user))->jsonSerialize();
+                xassert_eqq($j["pid"] ?? null, 1);
+                xassert_eqq($j["dt"] ?? null, $x[1]);
             }
         } finally {
             if ($saved_options === null) {

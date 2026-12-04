@@ -1970,7 +1970,7 @@ class PaperTable {
 
         $this->_ps_start("follow");
         echo $this->papt('<label><span class="checkc">'
-                . Ht::checkbox("follow", 1, $this->user->following_reviews($this->prow, -1), ["class" => "uich js-follow-change"])
+                . Ht::checkbox("follow", 1, $this->user->following_reviews($this->prow, CommentInfo::CTM_TOPIC), ["class" => "uich js-follow-change"])
                 . '</span>Email notification</label>',
                 ["type" => "ps", "fnclass" => "checki"]),
             "<div class=\"pshint\">Select to receive email on updates to reviews and comments.</div></div>\n";
@@ -2099,7 +2099,7 @@ class PaperTable {
         if ($this->conf->allow_final_versions()
             && $viewable_decision->sign > 0) {
             if ($this->user->can_edit_paper($this->prow)) {
-                if (($t = $this->conf->_i("finalsubmit", new FmtArg("deadline", $this->deadline_is($sr->final_soft))))) {
+                if (($t = $this->conf->_i5("finalsubmit", new FmtArg("deadline", $this->deadline_is($sr->final_soft))))) {
                     $this->_main_message(MessageSet::SUCCESS, "<5>" . $t);
                 }
             } else if ($this->mode === "edit") {
@@ -2616,7 +2616,7 @@ class PaperTable {
     }
 
     static private function _print_clickthrough($ctype) {
-        $data = Conf::$main->_i("clickthrough_{$ctype}");
+        $data = Conf::$main->_i5("clickthrough_{$ctype}");
         $buttons = [Ht::submit("Agree", ["class" => "btnbig btn-success ui js-clickthrough"])];
         echo Ht::form("", ["class" => "ui"]), '<div>', $data,
             Ht::hidden("clickthrough_type", $ctype),

@@ -134,9 +134,6 @@ final class Contact extends ContactPermissions implements JsonSerializable {
     public $roles = 0;
     /** @var int */
     public $role_mask = self::ROLE_DBMASK;
-    /** @var int
-     * @deprecated */
-    private $disabled; // XXX delete this
     /** @var ?int */
     public $primaryContactId;
     /** @var ?string */
@@ -902,7 +899,8 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         }
         if (!$email
             || strcasecmp($email, $this->email) === 0
-            || !$this->privChair) {
+            || !$this->privChair
+            || $this->is_dormant()) {
             return $this;
         }
 
@@ -991,9 +989,7 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             }
             $qreq->unset_csession("msgs");
         }
-        if (($smsgs = $qreq->gsession("smsg"))) {
-            $this->_activate_smsg($qreq, $smsgs);
-        }
+        $this->conf->activate_smsgs($qreq);
 
         // maybe auto-create a user
         if (($this->_activated & self::ACTIVATED_ACTAS) === 0
@@ -1030,25 +1026,6 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         }
 
         return $this;
-    }
-
-    /** @param Qrequest $qreq */
-    function _activate_smsg($qreq, $smsgs) {
-        $nsmsgs = [];
-        foreach ($smsgs as $ml) {
-            if (isset($_COOKIE["hotcrp-smsg-{$ml[0]}"])) {
-                for ($i = 2; $i !== count($ml); ++$i) {
-                    Conf::msg_on($this->conf, $ml[$i][0], $ml[$i][1]);
-                }
-            } else if ($ml[1] >= Conf::$now - 30) {
-                $nsmsgs[] = $ml;
-            }
-        }
-        if (empty($nsmsgs)) {
-            $qreq->unset_gsession("smsg");
-        } else if (count($nsmsgs) !== count($smsgs)) {
-            $qreq->set_gsession("smsg", $nsmsgs);
-        }
     }
 
     /** @return ContactCounter */
@@ -2193,7 +2170,7 @@ final class Contact extends ContactPermissions implements JsonSerializable {
     }
 
 
-    /** @return array<string,string> -- Note that return values are urlencoded */
+    /** @return array<string,string> */
     function hoturl_defaults() {
         return $this->_hoturl_defaults ?? [];
     }
@@ -2734,8 +2711,12 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         }
 
         // unconfirmed import is special
-        // source is confirmed: this is confirmed
-        if (($src->cflags & self::CF_UNCONFIRMED) === 0) {
+        // source is confirmed: this is confirmed, unless this is a local
+        // user and `$Opt["contactdbConfirm"]` is false
+        if (($src->cflags & self::CF_UNCONFIRMED) === 0
+            && ($src->cdb_confid === 0
+                || $this->cdb_confid !== 0
+                || ($this->conf->opt("contactdbConfirm") ?? true))) {
             $this->set_prop("cflags", $this->cflags & ~self::CF_UNCONFIRMED);
         }
     }
@@ -2785,6 +2766,11 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             $this->conf->invalidate_user($this);
             $this->cdb_confid = $this->contactDbId = 0;
             $this->_cdb_user = false;
+            // a signed-in user (not actas, not token) confirms themselves
+            if (!($this->conf->opt("contactdbConfirm") ?? true)
+                && ($this->_activated & self::ACTIVATED_TYPE_MASK) !== self::ACTIVATED_YES) {
+                $this->cflags |= self::CF_UNCONFIRMED;
+            }
         }
 
         // look up cdb account
@@ -5892,7 +5878,7 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         if ($this->privChair || !$this->conf->opt("clickthrough_{$ctype}"))  {
             return true;
         }
-        $csha1 = sha1($this->conf->_i("clickthrough_{$ctype}"));
+        $csha1 = sha1($this->conf->_i5("clickthrough_{$ctype}"));
         $data = $this->data("clickthrough");
         return ($data && ($data->$csha1 ?? null))
             || ($prow
@@ -5951,13 +5937,6 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         return $this->conf->review_ratings() >= 0
             && $this->is_reviewer()
             && $this->scope_allows_some(TS::S_REV_READ);
-    }
-
-    /** @param ?ReviewInfo $rrow
-     * @return bool */
-    function can_rate_review(PaperInfo $prow, $rrow) {
-        return $this->can_view_review_ratings($prow, $rrow, true)
-            && !$this->is_my_review($rrow);
     }
 
 
@@ -6790,7 +6769,11 @@ final class Contact extends ContactPermissions implements JsonSerializable {
     // following / email notifications
 
     /** @param int $topic
-     * @return int */
+     * @return int
+     *
+     * `$topic` is a comment type, or -1 for paper-level events that concern
+     * every reviewer with a live assignment (including external reviewers who
+     * have not yet accepted). */
     function review_watch(PaperInfo $prow, $topic) {
         // use explicit watch if set
         $w = $prow->watch($this);
@@ -6805,9 +6788,10 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             $w &= ~self::WATCH_REVIEW_MANAGED;
         }
         // if not author, reviewer, or commenter, remove REVIEW bit
+        // (external reviewers must first accept their review, unless $topic < 0)
         if (($w & self::WATCH_REVIEW) !== 0
             && !$prow->has_author($this)
-            && !$prow->has_active_reviewer($this)
+            && !$prow->has_active_reviewer($this, $topic >= 0)
             && !$prow->has_commenter($this)) {
             $w &= ~self::WATCH_REVIEW;
         }
@@ -6866,7 +6850,9 @@ final class Contact extends ContactPermissions implements JsonSerializable {
     static function profilecheck_pc(Contact $user) {
         return $user->has_review()
             || ($user->collaborators()
-                && (!$user->conf->has_topics() || $user->topic_interest_map()));
+                && (!$user->conf->has_topics()
+                    || $user->conf->opt("allowNoTopicInterests")
+                    || $user->topic_interest_map()));
     }
 
 

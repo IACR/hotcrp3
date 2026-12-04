@@ -122,6 +122,12 @@ class Mailer {
      * @param string $out
      * @return string */
     function expand_user($contact, $out) {
+        // users who cannot receive mail are not copied
+        if (($this->field === "cc" || $this->field === "bcc")
+            && $contact instanceof Contact
+            && !$contact->can_receive_mail()) {
+            return "<hidden>";
+        }
         $r = Author::make_keyed($contact);
         if ($contact instanceof Contact) {
             $r->email = $contact->delivery_email();
@@ -362,7 +368,8 @@ class Mailer {
         try {
             $mks = $this->conf->mail_keywords($name);
             foreach ($mks as $uf) {
-                $ok = $this->recipient || (isset($uf->global) && $uf->global);
+                $ok = $this->check_keyword($uf, $name)
+                    && ($this->recipient || ($uf->global ?? false));
 
                 $xchecks = $uf->expand_if ?? [];
                 foreach (is_array($xchecks) ? $xchecks : [$xchecks] as $xf) {
@@ -994,7 +1001,9 @@ class Mailer {
                 continue;
             }
             if (($hdr = $mimetext->encode_email_header($field, $text))) {
-                $prep->headers[$lcfield] = $hdr . $this->eol;
+                if ($hdr !== "{$field}: ") {
+                    $prep->headers[$lcfield] = $hdr . $this->eol;
+                }
             } else {
                 $mimetext->mi->field = $lcfield;
                 $prep->append_item($mimetext->mi);
@@ -1045,6 +1054,15 @@ class Mailer {
     function warning($message, ...$args) {
         $mi = MessageItem::warning_at($this->field, $message, ...$args);
         return $this->preparation ? $this->preparation->append_item($mi) : $mi;
+    }
+
+    /** Called for each keyword definition considered during expansion.
+     * Return false if `$uf` cannot expand in this context.
+     * @param object $uf
+     * @param string $name
+     * @return bool */
+    protected function check_keyword($uf, $name) {
+        return true;
     }
 
     /** @param string $ref */

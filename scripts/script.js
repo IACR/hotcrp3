@@ -1564,8 +1564,9 @@ function url_absolute(url, loc) {
 }
 
 function hoturl_absolute_base() {
-    if (!siteinfo.absolute_base)
+    if (!siteinfo.absolute_base) {
         siteinfo.absolute_base = url_absolute(siteinfo.base);
+    }
     return siteinfo.absolute_base;
 }
 
@@ -3902,7 +3903,7 @@ function tracker_html(tr) {
         t += '<div class="'.concat(logo_class, '">', logo, '</div>');
     var rows = [], i, wwidth = $(window).width();
     if (!tr.papers || !tr.papers[0]) {
-        rows.push('<td><a href="' + escape_html(siteinfo.site_relative + tr.url) + '">Discussion list</a></td>');
+        rows.push('<td><a href="' + escape_html(hoturl(tr.url)) + '">Discussion list</a></td>');
     } else {
         for (i = tr.paper_offset; i < tr.papers.length; ++i)
             rows.push(tracker_paper_columns(tr, i, wwidth));
@@ -10073,9 +10074,8 @@ function update_digest(info) {
         return false;
     } else if (add) {
         return digests[found][0];
-    } else {
-        return {ids: digests[found][1], sorted_ids: digests[found][3] || null};
     }
+    return {ids: digests[found][1], sorted_ids: digests[found][3] || null};
 }
 Hotlist = function (s) {
     this.str = s || "";
@@ -10346,17 +10346,14 @@ handle_ui.on("click.js-sq", function () {
         q = "order:" + this.firstChild.firstChild.data;
     }
     const hle = this.closest(".has-hotlist");
+    let urlbase = "search";
     if (hle && hle.nodeName !== "BODY") {
         if (hle.hasAttribute("data-search-view")) {
             q += " " + hle.getAttribute("data-search-view");
         }
-        const urlbase = Hotlist.at(hle).urlbase();
-        if (urlbase) {
-            this.href = siteinfo.site_relative + hoturl_add(urlbase, "q=" + urlencode(q));
-            return;
-        }
+        urlbase = Hotlist.at(hle).urlbase() || urlbase;
     }
-    this.href = siteinfo.site_relative + "search?q=" + urlencode(q);
+    this.href = hoturl(hoturl_add(urlbase, "q=" + urlencode(q)));
 });
 
 
@@ -12296,14 +12293,13 @@ function render_tagset(plistui, tagstr, editable) {
         return editable ? document.createTextNode("none") : null;
     } else if (t.length === 1) {
         return t[0][0];
-    } else {
-        h = $frag();
-        h.append(t[0][0]);
-        for (i = 1; i !== t.length; ++i) {
-            h.append(" ", t[i][0]);
-        }
-        return h;
     }
+    h = $frag();
+    h.append(t[0][0]);
+    for (i = 1; i !== t.length; ++i) {
+        h.append(" ", t[i][0]);
+    }
+    return h;
 }
 
 function render_row_tags(pidfe) {
@@ -12849,7 +12845,7 @@ function color_compare(a, b) {
     }
     return a.s < b.s ? 1 : (a.s == b.s ? 0 : -1);
 }
-const class_analyses = new Map([["tagbg", null], ["badge", null]]);
+const class_analyses = new Map([["tagbg", null], ["badge", null], ["dark", null]]);
 function analyze_class(k) {
     if (class_analyses.has(k)) {
         return class_analyses.get(k);
@@ -12860,36 +12856,43 @@ function analyze_class(k) {
         class_analyses.set(k, v);
         return v;
     }
-    let m;
-    if (k.startsWith("tag-rgb-")
-        && (m = k.match(/^tag-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
+    let m, lck = k.toLowerCase();
+    if (lck.startsWith("tag-rgb-")
+        && (m = lck.match(/^tag-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
         const c = make_color(k, parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16), 1.0),
             scheme = c.l < 0.3 ? " color-scheme: dark;" : "";
         ensure_stylesheet().insertRule(`.${k} { background-color: rgb(${c.r}, ${c.g}, ${c.b});${scheme} }`, 0);
         return set("bg", c);
     }
-    if (k.startsWith("tag-text-rgb-")
-        && (m = k.match(/^tag-text-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
+    if (lck.startsWith("tag-text-rgb-")
+        && (m = lck.match(/^tag-text-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
         const c = make_color(k, parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16), 1.0);
         ensure_stylesheet().insertRule(`.${k} { color: rgb(${c.r}, ${c.g}, ${c.b}); --text: rgb(${c.r}, ${c.g}, ${c.b}); --tag-text: rgb(${c.r}, ${c.g}, ${c.b}); }`, 0);
         return set("text", c);
     }
-    if (k.startsWith("tag-dot-rgb-")
-        && (m = k.match(/^tag-dot-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
+    if (lck.startsWith("tag-dot-rgb-")
+        && (m = lck.match(/^tag-dot-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
         return set("dot", make_color(k, parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16), 1.0));
     }
-    if (k.startsWith("tag-font-")) {
-        m = k.substring(9).replace(/_/g, " ");
-        const ff = /^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:serif|sans-serif|monospace|rounded)|math|emoji|fangsong)$/.test(m) ? "" : "\"";
-        ensure_stylesheet().insertRule(`.${k}.taghh, .${k} .taghl { font-family: ${ff}${m}${ff}; }`, 0);
+    if (lck.startsWith("tag-font-")
+        && (m = lck.match(/^tag-font-([-+a-z0-9@_:./]+)$/))) {
+        const sel = CSS.escape(k);
+        let family;
+        if (/^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-(?:serif|sans-serif|monospace|rounded)|math|emoji|fangsong)$/.test(m[1])) {
+            family = m[1];
+        } else {
+            family = `"${k.substring(9).replaceAll("_", " ")}"`;
+        }
+        ensure_stylesheet().insertRule(`.${sel}.taghh, .${sel} .taghl { font-family: ${family}; }`, 0);
         return set();
     }
-    if (k.startsWith("tag-weight-")) {
-        ensure_stylesheet().insertRule(`.${k}.taghh, .${k} .taghl { font-weight: ${k.substring(11)}; }`, 0);
+    if (lck.startsWith("tag-weight-")
+        && (m = lck.match(/^tag-weight-(normal|bold|lighter|bolder|[1-9]|[1-9][0-9][0-9]?|1000)$/))) {
+        ensure_stylesheet().insertRule(`.${k}.taghh, .${k} .taghl { font-weight: ${m[1]}; }`, 0);
         return set();
     }
-    if (k.startsWith("badge-rgb-")
-        && (m = k.match(/^badge-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
+    if (lck.startsWith("badge-rgb-")
+        && (m = lck.match(/^badge-rgb-([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/))) {
         const c = make_color(k, parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16), 1.0),
             rules = [`background-color: rgb(${c.r}, ${c.g}, ${c.b});`];
         if (c.l < 0.3) {
@@ -13043,7 +13046,9 @@ return function (classes, type) {
     const xtags = classes.split(/\s+/), colors = [], dots = [];
     for (const k of xtags) {
         const ka = analyze_class(k);
-        if (ka && (ka.type === "bg" || ka.type === "fg") && colors.indexOf(ka) < 0) {
+        if (ka
+            && (ka.type === "bg" || (ka.type === "fg" && param.graph))
+            && colors.indexOf(ka) < 0) {
             colors.push(ka);
             param.graph && ensure_graph_rules(ka);
         } else if (ka && ka.type === "dot" && dots.indexOf(ka) < 0) {

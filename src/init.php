@@ -326,7 +326,7 @@ function initialize_user($qreq, $kwarg = null) {
         }
         $qreq->approve_token(); // the bearer token counts as explicit authorization
         $qreq->set_bearer_token($token);
-        $qreq->set_qsession(new MemoryQsession($salt, ["u" => $user->email]));
+        $qreq->set_qsession(MemoryQsession::make($salt, ["u" => $user->email]));
         $user->set_bearer_authorized();
         if (($scope = $token->data("scope")) && is_string($scope)) {
             $user->set_scope($scope);
@@ -365,7 +365,7 @@ function initialize_user($qreq, $kwarg = null) {
     } else if ($qsessionf) {
         $qreq->set_qsession(call_user_func($qsessionf, $conf, $qreq));
     }
-    $qreq->qsession()->maybe_open();
+    $qreq->qsession()->maybe_open($conf);
 
     // determine desired account
     $us = Contact::session_emails($qreq);

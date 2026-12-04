@@ -478,8 +478,8 @@ class TagStyle {
             return self::expand_color($s, 9, null);
         } else if (str_starts_with($s, "dot-")) {
             return self::expand_color($s, 4, $tm);
-        } else if (str_starts_with($s, "font-")
-                   || str_starts_with($s, "weight-")) {
+        } else if (preg_match('/\A(?:font-[-+a-z0-9@_:.\/]++|weight-(?:[a-z]++|\d++))\z/', $s)) {
+            // font names use tag characters other than `*`
             return $s;
         }
         return null;
@@ -973,6 +973,14 @@ class TagMap {
     function is_hidden($tag) {
         return !!$this->find_having($tag, TagInfo::TF_HIDDEN);
     }
+    /** Return true if `$tag` is public, meaning it is not private (`~tag`
+     * or `N~tag`), chair-only (`~~tag`), or hidden.
+     * @param string $tag
+     * @return bool */
+    function is_public($tag) {
+        return strpos($tag, "~") === false
+            && !$this->find_having($tag, TagInfo::TF_HIDDEN | TagInfo::TF_CHAIR_HIDDEN);
+    }
     /** @param string $tag
      * @return bool */
     function is_admin_public($tag) {
@@ -1094,7 +1102,7 @@ class TagMap {
     private function color_regex() {
         if (!$this->color_re) {
             $rex = [
-                "{(?:\\A| )(?:(?:\\d*~|~~|)(font-[^\s#]+|weight-(?:[a-z]+|\d+)|dot-[-0-9a-z]+|(?:text-|)rgb-[0-9a-f]{3}(?:|[0-9a-f]{3})"
+                "{(?:\\A| )(?:(?:\\d*~|~~|)(font-[-+a-z0-9@_:.\/]+|weight-(?:[a-z]+|\d+)|dot-[-0-9a-z]+|(?:text-|)rgb-[0-9a-f]{3}(?:|[0-9a-f]{3})"
             ];
             foreach ($this->style_lmap as $style => $ks) {
                 if (($ks->styleflags & TagStyle::STYLE) !== 0)
@@ -1165,7 +1173,7 @@ class TagMap {
         // This seems out of place---it's redundant if we're going to
         // generate JSON, for example---but it is convenient.
         if (!$no_ensure_pattern
-            && ($sf & TagStyle::BG) !== 0
+            && ($sf & TagStyle::STYLE) !== 0
             && (($sf & TagStyle::DYNAMIC) !== 0 || count($classes) > 2)) {
             self::stash_ensure_pattern($classes);
         }
@@ -1452,7 +1460,7 @@ class TagMap {
         $bt = $conf->setting_data("tag_emoji") ?? "";
         if ($bt !== "") {
             foreach (explode(" ", $bt) as $k) {
-                if ($k !== "" && ($p = strpos($k, "=")) !== false) {
+                if ($k !== "" && ($p = strpos($k, "=")) > 0) {
                     $ti = new TagInfo(substr($k, 0, $p), $this, TagInfo::TF_EMOJI);
                     $ti->emoji[] = substr($k, $p + 1);
                     $this->merge($ti);
@@ -1524,7 +1532,7 @@ class TagMap {
             }
         }
         if (($flags & TagInfo::TF_EMOJI) !== 0) {
-            $x = $data->badge;
+            $x = $data->emoji;
             foreach (is_string($x) ? [$x] : $x as $c) {
                 $ti->emoji[] = $c;
             }
@@ -1559,13 +1567,15 @@ class TagMap {
 }
 
 class Tagger {
-    const ALLOWRESERVED = 1;
-    const NOPRIVATE = 2;
-    const NOVALUE = 4;
-    const NOCHAIR = 8;
-    const ALLOWSTAR = 16;
-    const ALLOWCONTACTID = 32;
-    const ALLOWNONE = 64;
+    const ALLOWRESERVED = 1;   // allow `none`/`any`/`all`/`undefined`/`default`
+    const NOPRIVATE = 2;       // disallow `~TAG` and `[your UID]~TAG`
+    const NOVALUE = 4;         // disallow tag values
+    const NOCHAIR = 8;         // disallow `~~TAG`
+    const ALLOWSTAR = 16;      // allow `*`
+    const ALLOWCONTACTID = 32; // allow `[other UID]~TAG`
+    const ALLOWNONE = 64;      // allow empty string or explicit `none`
+    const ALLOWCHAIR = 128;    // accept chair tags even if the user isn’t chairlike
+
     const EEMPTY = -1;
     const EINVAL = -2;
     const EMULTIPLE = -3;
@@ -1746,7 +1756,8 @@ class Tagger {
             // OK
         } else if ($m[1] === "~~") {
             if (($flags & self::NOCHAIR) !== 0
-                || !$this->user->is_chairlike()) {
+                || (($flags & self::ALLOWCHAIR) === 0
+                    && !$this->user->is_chairlike())) {
                 return $this->set_error_code(self::NOCHAIR, $tag);
             }
         } else {

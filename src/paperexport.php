@@ -21,6 +21,9 @@ class PaperExport {
     /** @var bool
      * @readonly */
     public $include_permissions = true;
+    /** @var bool|'public'
+     * @readonly */
+    public $include_tags = true;
     /** @var bool
      * @readonly */
     public $include_ratings = true;
@@ -33,6 +36,8 @@ class PaperExport {
     /** @var list<callable> */
     private $_on_document_export = [];
 
+    /** @var ?MessageSet */
+    private $_ms;
     /** @var ?CheckFormat */
     private $_cf;
     /** @var ?ReviewForm */
@@ -56,6 +61,16 @@ class PaperExport {
      * @suppress PhanAccessReadOnlyProperty */
     function set_include_document_content($x) {
         $this->include_document_content = $x;
+        return $this;
+    }
+
+    /** Set which tags to export: all tags the viewer can see (true), none
+     * (false), or only public tags (`public`; see `TagMap::is_public`).
+     * @param bool|'public' $x
+     * @return $this
+     * @suppress PhanAccessReadOnlyProperty */
+    function set_include_tags($x) {
+        $this->include_tags = $x;
         return $this;
     }
 
@@ -99,6 +114,17 @@ class PaperExport {
         return $this;
     }
 
+    /** @return MessageSet */
+    function message_set() {
+        $this->_ms = $this->_ms ?? new MessageSet;
+        return $this->_ms;
+    }
+
+    /** @return list<MessageItem> */
+    function message_list() {
+        return $this->_ms ? $this->_ms->message_list() : [];
+    }
+
     /** @param callable(object,DocumentInfo,int,PaperStatus):(?bool) $cb
      * @return $this */
     function on_document_export($cb) {
@@ -138,9 +164,15 @@ class PaperExport {
             && $doc->filename) {
             $d->filename = $doc->filename;
         }
-        if ($this->include_document_content
-            && ($content = $doc->content()) !== false) {
-            $d->content_base64 = base64_encode($content);
+        if ($this->include_document_content) {
+            if (($content = $doc->content()) !== false) {
+                $d->content_base64 = base64_encode($content);
+            } else {
+                $mis = $doc->message_list() ? : [MessageItem::error("<0>Document unavailable")];
+                foreach ($mis as $mi) {
+                    $this->message_set()->append_item($mi->with_landmark($doc->export_filename()));
+                }
+            }
         }
         if ($doc->mimetype === "application/pdf") {
             $this->decorate_pdf_document_json($d, $doc);
@@ -277,8 +309,19 @@ class PaperExport {
 
     /** @param object $pj */
     function apply_paper_tags(PaperInfo $prow, $pj) {
-        if (($tlist = $prow->sorted_viewable_tags($this->viewer))) {
-            $pj->tags = Tagger::split($tlist);
+        if (!$this->include_tags
+            || !($tlist = $prow->sorted_viewable_tags($this->viewer))) {
+            return;
+        }
+        $tags = Tagger::split($tlist);
+        if ($this->include_tags === "public") {
+            $dt = $this->conf->tags();
+            $tags = array_values(array_filter($tags, function ($tv) use ($dt) {
+                return $dt->is_public(Tagger::tv_tag($tv));
+            }));
+        }
+        if (!empty($tags)) {
+            $pj->tags = $tags;
         }
     }
 
@@ -406,8 +449,8 @@ class PaperExport {
             $rj["ratings"] = ReviewInfo::unparse_rating_json(...$rrow->ratings());
         }
         if ($this->include_permissions
-            && $this->viewer->can_rate_review($prow, $rrow)) {
-            $rj["user_rating"] = ReviewInfo::unparse_rating_json($rrow->rating_by_rater($this->viewer));
+            && ($rater = $rrow->rater($this->viewer))) {
+            $rj["user_rating"] = ReviewInfo::unparse_rating_json($rrow->rating_by_rater($rater));
         }
     }
 

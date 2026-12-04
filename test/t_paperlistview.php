@@ -19,7 +19,7 @@ class PaperListView_Tester {
      * @return Qrequest */
     private function qreq($args = []) {
         return (new Qrequest("GET", $args))->set_user($this->u_chair)
-            ->set_qsession(new MemoryQsession);
+            ->set_qsession(MemoryQsession::make());
     }
 
     /** Build a list: `$steps` apply views in order, as the pages do.
@@ -296,14 +296,14 @@ class PaperListView_Tester {
         xassert_eqq($b->unparse(), "view:x[b]");
 
         $qreq = (new Qrequest("POST", []))->set_user($this->u_chair)
-            ->set_qsession(new MemoryQsession)->approve_token();
+            ->set_qsession(MemoryQsession::make())->approve_token();
         Session_API::change_session($qreq, "pldisplay.?x[a,b] pldisplay.?x[c] pldisplay.?x=1 pldisplay.?x[-a]");
         xassert_eqq($qreq->csession("pldisplay"), "show:?x[b,c,a=no]");
     }
 
     function test_session_changes() {
         $qreq = (new Qrequest("POST", []))->set_user($this->u_chair)
-            ->set_qsession(new MemoryQsession)->approve_token();
+            ->set_qsession(MemoryQsession::make())->approve_token();
         foreach ([
             "pldisplay.abstract=0" => ["show:abstract", null],
             "pldisplay.status=1" => ["show:abstract hide:status", null],
@@ -320,7 +320,7 @@ class PaperListView_Tester {
     function test_session_keeps_hide_all_order() {
         // a session `hide:all` layout keeps its column order as it changes
         $qreq = (new Qrequest("POST", []))->set_user($this->u_chair)
-            ->set_qsession(new MemoryQsession)->approve_token();
+            ->set_qsession(MemoryQsession::make())->approve_token();
         $qreq->set_csession("pldisplay", "hide:all show:title show:abstract show:id");
         foreach ([
             "pldisplay.status=0" => "hide:all show:title show:abstract show:id show:status",
@@ -366,7 +366,7 @@ class PaperListView_Tester {
         // options from different origins combine, and a saved view records
         // only the options that differ
         $qreq = (new Qrequest("POST", []))->set_user($this->u_chair)
-            ->set_qsession(new MemoryQsession)->approve_token();
+            ->set_qsession(MemoryQsession::make())->approve_token();
         $qreq->set_csession("pfdisplay", "show:mypref[-topicscore]");
         Session_API::change_session($qreq, "pfdisplay.lead=0");
         xassert_eqq($qreq->csession("pfdisplay"), "show:mypref[topicscore=no] show:lead");
@@ -379,7 +379,7 @@ class PaperListView_Tester {
         // hidden, and checking Authors shows them again
         foreach (["aufull", "anonau"] as $opt) {
             $qreq = (new Qrequest("POST", []))->set_user($this->u_chair)
-                ->set_qsession(new MemoryQsession)->approve_token();
+                ->set_qsession(MemoryQsession::make())->approve_token();
             $qreq->set_csession("pldisplay", "show:authors show:{$opt}");
             Session_API::change_session($qreq, "pldisplay.authors=1 pldisplay.{$opt}=0");
             $pl = $this->make_list("pl", "", [["default"], ["session", $qreq->csession("pldisplay")]]);
@@ -569,12 +569,44 @@ class PaperListView_Tester {
             "hide:all show:title show:lead" => ["hide:all show:title show:lead", "hide:all show:title show:lead", "hide:all show:title show:lead", ""]
         ] as $d => $want) {
             $q = (new Qrequest("POST", ["display" => $d]))->set_user($this->u_chair)
-                ->set_qsession(new MemoryQsession)->approve_token();
+                ->set_qsession(MemoryQsession::make())->approve_token();
             $q->set_csession("pldisplay", "show:authors");
             $c = SearchConfig_API::viewoptions($this->u_chair, $q)->content;
             xassert_eqq([$this->conf->setting_data("pldisplay_default"), $c["display_default"], $c["display_current"], $c["display_difference"]], $want);
             xassert_eqq($q->csession("pldisplay"), null);
         }
         $this->conf->save_refresh_setting("pldisplay_default", $old === null ? null : 1, $old);
+    }
+    function test_search_display_option_title_escaped() {
+        $sv = SettingValues::make_request($this->u_chair, [
+            "has_sf" => 1,
+            "sf/1/name" => "<b>Bold</b> field",
+            "sf/1/id" => "new",
+            "sf/1/order" => 100,
+            "sf/1/type" => "checkbox"
+        ]);
+        xassert($sv->execute());
+        $opt = null;
+        foreach ($this->conf->options() as $o) {
+            if ($o->name === "<b>Bold</b> field")
+                $opt = $o;
+        }
+        xassert(!!$opt);
+        xassert((new PaperStatus($this->u_chair))->save_paper_json((object) ["id" => 1, $opt->json_key() => true]));
+
+        $sp = new Search_Page($this->u_chair, new SearchSelection);
+        $sp->pl = new PaperList("pl", new PaperSearch($this->u_chair, ["q" => "1", "t" => "s"]), ["sort" => true], $this->qreq());
+        $sp->pl->qopts["options"] = true;
+        (new ReflectionMethod($sp, "prepare_display_options"))->invoke($sp);
+        $html = join("", array_merge(...array_values($sp->items)));
+        xassert_str_contains($html, "&lt;b&gt;Bold&lt;/b&gt; field");
+        xassert_not_str_contains($html, "<b>Bold</b>");
+
+        $sv = SettingValues::make_request($this->u_chair, [
+            "has_sf" => 1,
+            "sf/1/id" => $opt->id,
+            "sf/1/delete" => 1
+        ]);
+        xassert($sv->execute());
     }
 }

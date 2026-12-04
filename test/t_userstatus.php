@@ -25,7 +25,7 @@ class UserStatus_Tester {
     private function make_qreq_for($email, $req = []) {
         $u = $this->conf->fresh_user_by_email($email);
         $qreq = (new Qrequest("POST", $req))->approve_token();
-        $qreq->set_qsession(new MemoryQsession);
+        $qreq->set_qsession(MemoryQsession::make());
         UserSecurityEvent::session_user_add($qreq->qsession(), $email);
         UserSecurityEvent::make($email)
             ->set_reason(UserSecurityEvent::REASON_REAUTH)
@@ -100,6 +100,41 @@ class UserStatus_Tester {
         $us = (new UserStatus($this->conf->root_user()))->set_notify(true);
         $acct = $us->save_user((object) ["email" => $email, "roles" => ["unlistedpc"]]);
         xassert(!!$acct, $us->full_feedback_text());
+        $preps = array_splice(MailChecker::$preps, $npreps);
+        xassert_eqq(count($preps), 1);
+        xassert_str_contains($preps[0]->subject, "Welcome to the program committee");
+
+        $this->conf->qe("delete from ContactInfo where email=?", $email);
+        $this->conf->invalidate_caches("users", "pc");
+    }
+
+    function test_disabled_pc_listed_and_welcomed_on_enable() {
+        $chair = $this->conf->checked_user_by_email("chair@_.com");
+        $email = "disabled-pc-welcome@_.com";
+        $this->conf->qe("delete from ContactInfo where email=?", $email);
+        $this->conf->invalidate_caches("users", "pc");
+        $npreps = count(MailChecker::$preps);
+
+        // a PC member created disabled is not a placeholder, gets no mail,
+        // and has no activity
+        $us = (new UserStatus($chair))->set_notify(true);
+        $acct = $us->save_user((object) ["email" => $email, "roles" => ["pc"], "disabled" => true]);
+        xassert(!!$acct, $us->full_feedback_text());
+        $u = $this->conf->fresh_user_by_email($email);
+        xassert($u->is_disabled());
+        xassert(!$u->is_placeholder());
+        xassert(!$u->activity_at);
+        xassert_eqq(count(MailChecker::$preps), $npreps);
+
+        // they appear on the PC user list
+        $pl = (new ContactList($chair, false))->sorted_users("pc");
+        $plids = array_map(function ($u) { return $u->contactId; }, $pl);
+        xassert_in_eqq($u->contactId, $plids);
+
+        // enabling them sends the welcome mail
+        $ua = new UserActions($chair);
+        $ua->enable([$u->contactId]);
+        xassert_eqq($ua->name_list("enabled"), [$u->name(NAME_E)]);
         $preps = array_splice(MailChecker::$preps, $npreps);
         xassert_eqq(count($preps), 1);
         xassert_str_contains($preps[0]->subject, "Welcome to the program committee");
@@ -507,7 +542,7 @@ class UserStatus_Tester {
     function test_profile_remembers_tab() {
         $conf = $this->conf;
         $chair = $conf->checked_user_by_email("chair@_.com");
-        $qs = new MemoryQsession("profiletab", ["u" => $chair->email]);
+        $qs = MemoryQsession::make("profiletab", ["u" => $chair->email]);
         $visit = function (Contact $u, $args) use ($qs) {
             $qreq = TestQreq::user_get($u, $args, $qs)->set_page("profile");
             Qrequest::set_main_request($qreq);

@@ -9,10 +9,29 @@ class IACR_Options_Tester {
     /** @var Contact
      * @readonly */
     public $u_chair;
+    /** @var array{?int,?string} */
+    private $saved_options;
+
+    /** Option IDs these tests install; their values are removed on restore. */
+    const TEST_OPTION_IDS = [
+        PaperOption::IACR_COPYRIGHT_ID, PaperOption::IACR_PUBTYPE_ID,
+        PaperOption::IACR_FORMER_DOI_ID, 3999
+    ];
 
     function __construct(Conf $conf) {
         $this->conf = $conf;
         $this->u_chair = $conf->checked_user_by_email("chair@_.com");
+        $this->saved_options = [$conf->setting("options"), $conf->setting_data("options")];
+    }
+
+    /** Restore the submission fields that were installed before these tests.
+     * Unlike TestRunner::reset_options(), this leaves other testers' fields
+     * (and their PaperOption rows and documents) alone, so no documents are
+     * orphaned while still active. */
+    private function restore_options() {
+        $this->conf->qe("delete from PaperOption where optionId?a", self::TEST_OPTION_IDS);
+        $this->conf->save_refresh_setting("options", $this->saved_options[0], $this->saved_options[1]);
+        $this->conf->invalidate_caches("options");
     }
 
     function test_iacr_fields_cannot_be_deleted() {
@@ -65,7 +84,7 @@ class IACR_Options_Tester {
         xassert_eqq($this->conf->option_by_id(3999), null);
         xassert(!!$this->conf->option_by_id(PaperOption::IACR_FORMER_DOI_ID));
 
-        TestRunner::reset_options();
+        $this->restore_options();
     }
 
     /** @param ?string $exists_if */
@@ -135,7 +154,7 @@ class IACR_Options_Tester {
         xassert_eqq($this->conf->checked_paper_by_id(1)->option(PaperOption::IACR_PUBTYPE_ID)->value, 1);
 
         $this->save_former_doi("Research", null);
-        TestRunner::reset_options();
+        $this->restore_options();
     }
 
     function test_former_doi_condition() {
@@ -163,6 +182,6 @@ class IACR_Options_Tester {
         xassert_eqq($p1->option(PaperOption::IACR_FORMER_DOI_ID)->data(), "10.1007/abc");
 
         $this->save_former_doi("Research", "");
-        TestRunner::reset_options();
+        $this->restore_options();
     }
 }

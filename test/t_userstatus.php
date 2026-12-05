@@ -2419,6 +2419,13 @@ class UserStatus_Tester {
     }
 
     function finalize() {
+        // IACR: test_confactions_relink leaves chris@w3.org as a secondary of
+        // raju@watson.ibm.com. Unlink properly, so that ContactInfo
+        // primaryContactId and the authorship propagated to raju's
+        // PaperConflict rows are both undone; the raw SQL below only clears
+        // ContactPrimary and cflags, which leaves ConfInvariants violations.
+        $this->conf->invalidate_caches("users");
+        ConfActions::link($this->conf, (object) ["u" => "chris@w3.org"]);
         $this->delete_users("csvt%");
         $this->conf->qe("update ContactInfo set orcid=null where email='estrin@usc.edu'");
         $emails = ["van@ee.lbl.gov", "raju@watson.ibm.com", "chris@w3.org"];

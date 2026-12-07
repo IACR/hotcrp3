@@ -114,6 +114,29 @@ class Options_SettingParser extends SettingParser {
 
     /** @return int */
     function next_unused_option_id(SettingValues $sv) {
+        $this->_load_known_option_ids($sv);
+        while (isset($this->_known_optionids[$this->_next_optionid])) {
+            ++$this->_next_optionid;
+        }
+        ++$this->_next_optionid;
+        return $this->_next_optionid - 1;
+    }
+
+    // IACR start
+    /** Claim `$id` for a new field if no field or stored value uses it.
+     * @param int $id
+     * @return bool */
+    private function iacr_claim_option_id(SettingValues $sv, $id) {
+        $this->_load_known_option_ids($sv);
+        if (isset($this->_known_optionids[$id])) {
+            return false;
+        }
+        $this->_known_optionids[$id] = true;
+        return true;
+    }
+    // IACR end
+
+    private function _load_known_option_ids(SettingValues $sv) {
         if (!$this->_next_optionid) {
             $this->_known_optionids = [];
             $result = $this->conf->qe("select distinct optionId from PaperOption where optionId>0 union select distinct documentType from PaperStorage where documentType>0");
@@ -133,11 +156,6 @@ class Options_SettingParser extends SettingParser {
             $this->_known_optionids[self::ID_PLACEHOLDER] = true;
             $this->_next_optionid = 1;
         }
-        while (isset($this->_known_optionids[$this->_next_optionid])) {
-            ++$this->_next_optionid;
-        }
-        ++$this->_next_optionid;
-        return $this->_next_optionid - 1;
     }
 
 
@@ -776,6 +794,14 @@ class Options_SettingParser extends SettingParser {
         }
         if (!$sfs->deleted) {
             $sv->error_if_missing("sf/{$ctr}/name");
+            // IACR start: a new designated-author field takes its fixed ID
+            // when that is free
+            if ($sfs->type === "designatedauthor"
+                && $this->iacr_claim_option_id($sv, PaperOption::IACR_CONFIRMED_AUTHOR_ID)) {
+                $sfs->id = $sfs->option_id = PaperOption::IACR_CONFIRMED_AUTHOR_ID;
+                return;
+            }
+            // IACR end
             $sfs->id = $sfs->option_id = $this->next_unused_option_id($sv);
         }
     }

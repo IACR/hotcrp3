@@ -22,6 +22,7 @@ class PaperOption implements JsonSerializable {
     const IACR_PUBTYPE_ID = 3777;
     const IACR_SUBMISSIONURL_ID = 3888;
     const IACR_FORMER_DOI_ID = 4001;
+    const IACR_CONFIRMED_AUTHOR_ID = 4010;
     // IACR end
     /** @var Conf
      * @readonly */
@@ -148,6 +149,7 @@ class PaperOption implements JsonSerializable {
         "iacrcb" => "+IACRCB_PaperOption",
         "iacrlink" => "+IACRLink_PaperOption",
         "iacrdropdown" => "+IACRDropdown_PaperOption",
+        "designatedauthor" => "+DesignatedAuthor_PaperOption",
         // IACR END
         "attachments" => "+Attachments_PaperOption",
         "topics" => "+Topics_PaperOption"

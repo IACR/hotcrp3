@@ -22,6 +22,12 @@
         "properties": ["common", "values"]
     },
   {
+    "name": "designatedauthor",
+    "title": "Designated author",
+    "order": 170,
+    "function": "+DesignatedAuthor_PaperOption"
+  },
+  {
     "name": "iacrdropdown",
     "title": "IACR dropdown",
     "order": 135,

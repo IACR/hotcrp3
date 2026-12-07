@@ -60,3 +60,88 @@ addEventListener("load", () => {
     urlfield.form.addEventListener("click", check, true);
   }
 });
+
+/*
+ *  Keep the designated-author dropdown (DesignatedAuthor_PaperOption) in step
+ *  with the author list on the paper submission form. Choices are the authors
+ *  with both an email and a name. A chosen author who is no longer listed
+ *  stays selected, marked, so the author notices; the server reports it.
+ */
+addEventListener("load", () => {
+  const selects = document.querySelectorAll("select.iacr-designated-author");
+  if (!selects.length) {
+    return;
+  }
+  function authors(form) {
+    const list = [], seen = new Set;
+    // `form.elements` skips the row template, which lives in a <template>
+    for (const e of form.elements) {
+      const m = /^authors:(\d+):email$/.exec(e.name || "");
+      if (!m) {
+        continue;
+      }
+      const email = e.value.trim(),
+        ne = form.elements["authors:" + m[1] + ":name"],
+        name = ne ? ne.value.trim().replace(/\s+/g, " ") : "",
+        lemail = email.toLowerCase();
+      if (/^[^\s@]+@[^\s@]+$/.test(email) && name !== "" && !seen.has(lemail)) {
+        seen.add(lemail);
+        list.push({email: email, label: name + " <" + email + ">"});
+      }
+    }
+    return list;
+  }
+  function rebuild(sel) {
+    const cur = sel.value, lcur = cur.toLowerCase(),
+      want = [["", "(Choose one)"]];
+    let value = "";
+    for (const au of authors(sel.form)) {
+      want.push([au.email, au.label]);
+      if (cur !== "" && au.email.toLowerCase() === lcur) {
+        value = au.email;
+      }
+    }
+    if (cur !== "" && value === "") {
+      want.push([cur, cur + " (not an author)"]);
+      value = cur;
+    }
+    // leave the menu alone if nothing changed, so an open menu isn't reset
+    const have = Array.from(sel.options, o => [o.value, o.text]);
+    if (JSON.stringify(have) !== JSON.stringify(want)) {
+      sel.replaceChildren(...want.map(([v, t]) => new Option(t, v)));
+    }
+    if (sel.value !== value) {
+      sel.value = value;
+      sel.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+  }
+  for (const sel of selects) {
+    const form = sel.form;
+    if (!form) {
+      continue;
+    }
+    let timer = null;
+    const update = () => {
+      timer && clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; rebuild(sel); }, 200);
+    };
+    rebuild(sel);
+    // typing in an author field
+    form.addEventListener("input", (evt) => {
+      if (evt.target.name && evt.target.name.startsWith("authors:")) {
+        update();
+      }
+    });
+    // HotCRP sends `fieldchange` (with jQuery) for changes, including rows
+    // that are reordered or removed
+    if (window.jQuery) {
+      window.jQuery(form).on("fieldchange", (evt) => {
+        if (evt.changeTarget !== sel) {
+          update();
+        }
+      });
+    } else {
+      form.addEventListener("change", update);
+    }
+  }
+});

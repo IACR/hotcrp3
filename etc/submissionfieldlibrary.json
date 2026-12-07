@@ -103,6 +103,13 @@
         "visibility": "nonblind"
     },
     {
+        "legend": "Designated author",
+        "type": "designatedauthor",
+        "name": "Designated author",
+        "description": "Choose one of the authors.",
+        "visibility": "nonblind"
+    },
+    {
         "legend": "Section break",
         "type": "separator",
         "sample_view": {

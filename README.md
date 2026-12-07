@@ -15,6 +15,68 @@ the IACR publishing workflow. These features include:
 3. Admin ability to upload the list of accepted papers to the
    [IACR program editor](https://iacr.org/tools/program) and IACR conference websites.
 4. Creation of LNCS front matter (where appropriate). This is a drag-and-drop web editor.
+5. Several IACR-specific submission field types (`PaperOption` subclasses),
+   described in the next section.
+
+IACR submission field types
+---------------------------
+
+In HotCRP, each field on the submission form is a `PaperOption`, and its
+type is chosen from `etc/optiontypes.json`. This fork adds the types below.
+They appear in a field's **Type** menu on the Settings → Submission form
+page alongside HotCRP's own types.
+
+* **IACR Checkbox** (`iacrcb`, `IACRCB_PaperOption` in `src/paperoption.php`).
+  A checkbox paired with a button linking to an external IACR service, such as
+  uploading the final version or filling out the copyright form. The author
+  cannot tick the box directly (`scripts/iacr.js` blocks it). Instead, the
+  external service calls back into HotCRP to set it when the author finishes.
+  The link is built by `get_iacr_url()` in `iacr/api/util.php` and carries an
+  HMAC so the service can authenticate the request.
+* **IACR Link** (`iacrlink`, `IACRLink_PaperOption`). A button linking to an
+  external IACR service, with no checkbox and no callback. It is used for
+  actions authors may repeat, such as uploading slides or a video.
+* **IACR dropdown** (`iacrdropdown`, `IACRDropdown_PaperOption`). A variant of
+  HotCRP's dropdown field, written for the CiC publication-type selector.
+* **Designated author** (`designatedauthor`, `DesignatedAuthor_PaperOption`
+  in `src/options/o_designatedauthor.php`). A dropdown for choosing one of the
+  submission's authors. Program chairs can add it from the **Add submission
+  field** menu.
+  - Only authors with both a name and an email are listed. The list updates as
+    the author list is edited on the form (handled in `scripts/iacr.js`).
+  - The field stores the chosen author's email. The name is looked up from the
+    author list, so a corrected name carries over.
+  - On save, the email must belong to a current author who has a name. If the
+    chosen author has been removed, saving a draft gives a warning and
+    completing the submission gives an error.
+  - Because it identifies an author, it is never shown to people who cannot
+    see the authors.
+  - The first one added gets the fixed ID `IACR_CONFIRMED_AUTHOR_ID` (4010)
+    if that ID is free; any others get ordinary IDs.
+
+Some IACR fields also rely on fixed option IDs, defined as constants on
+`PaperOption` in `src/paperoption.php`. The script that creates each instance
+installs them with these IDs, and other code finds them by ID:
+
+| Constant | ID | Use |
+|---|---|---|
+| `IACR_FINAL_ID` | 3333 | Upload of the final version (IACR Checkbox) |
+| `IACR_COPYRIGHT_ID` | 3444 | Copyright or license form (IACR Checkbox) |
+| `IACR_SLIDES_ID` | 3555 | Slides upload (IACR Checkbox or IACR Link) |
+| `IACR_VIDEO_ID` | 3666 | Video upload (IACR Link) |
+| `IACR_PUBTYPE_ID` | 3777 | Publication type, e.g. Research, SoK, Corrigendum |
+| `IACR_SUBMISSIONURL_ID` | 3888 | URL of an earlier submission, used to recover its submission date |
+| `IACR_FORMER_DOI_ID` | 4001 | DOI of the paper a Corrigendum or Addendum corrects |
+| `IACR_CONFIRMED_AUTHOR_ID` | 4010 | Designated author |
+
+Chairs cannot delete the final-version, copyright, publication-type and former-DOI
+fields (see `PaperOption::is_iacr_undeletable_id()`). On the settings page,
+fields with IDs 3333–4001 are styled as IACR fields (the `iacroption` class),
+and `stylesheets/iacr.css` hides their Required, Visibility and Display
+controls. The designated-author field (4010) is shown as an ordinary field, so
+chairs can set those options.
+A text field with ID 4001 is handled by `IACRFormerDOI_PaperOption`, which
+requires a DOI starting with `10.` for a Corrigendum or Addendum.
 
 We use a python script to produce a new instance of HotCRP for each IACR
 conference or journal issue. That script is about a thousand lines and uses this

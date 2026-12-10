@@ -61,6 +61,23 @@ class TagInfo {
     const TF_EMOJI = 0x80000;         // emoji tag
     const TF_IS_SETTINGS = 0x100000;  // this entry enforced by settings
     const TF_IS_PATTERN = 0x200000;   // this entry is pattern
+    // IACR start
+    // Only in the IACR fork, not upstream HotCRP. IACR's AI review service
+    // (AICheck) runs as a bot account (an unlisted PC member, not a chair) and
+    // records its results on papers as chair tags named `~~ai_*` through the
+    // REST API, so that only chairs and the bot see them. Upstream lets only
+    // chairs access `~~` tags. `TF_BOT` marks `~~ai_*` tags, and bot accounts
+    // hold it on papers they can view as unconflicted PC. It is a permission
+    // bit but deliberately sits outside `TFM_PERM`/`TFM_PERM_EDIT`, whose
+    // values upstream tests pin; code that needs it ORs it in explicitly.
+    // This must live in code, because IACR instances take no per-instance
+    // configuration changes.
+    const TF_BOT = 0x400000;          // chair tag also accessible to unconflicted
+                                      // bot accounts (see BOT_TAG_PREFIX)
+
+    /** Chair tags with this prefix are also accessible to bot accounts */
+    const BOT_TAG_PREFIX = "~~ai_";
+    // IACR end
 
     const TFM_VOTES = 0x3000;
     const TFM_DECORATION = 0xE0000;   // STYLE, BADGE, EMOJI
@@ -913,7 +930,14 @@ class TagMap {
             return $ti ? $ti->flags & TagInfo::TFM_PERM_NONPRIVATE : TagInfo::TF_PC;
         } else if ($tw === 0 && $tag[1] === "~") {
             $ti = $p & TagInfo::TF_CHAIR_PUBLIC ? $this->find($tag) : null;
-            return $ti ? $ti->flags & TagInfo::TFM_PERM_NONPRIVATE : TagInfo::TF_CHAIR_HIDDEN;
+            // IACR start: `~~ai_*` tags are also accessible to bots (see
+            // TagInfo::TF_BOT). Upstream returns the flags directly.
+            $fl = $ti ? $ti->flags & TagInfo::TFM_PERM_NONPRIVATE : TagInfo::TF_CHAIR_HIDDEN;
+            if (self::is_bot_tag($tag)) {
+                $fl |= TagInfo::TF_BOT;
+            }
+            return $fl;
+            // IACR end
         } else if ($tw === 0 || intval($tag) === $cid) {
             return TagInfo::TF_PC | TagInfo::TF_PRIVATE | ($this->all_flags & TagInfo::TF_PC_PUBLIC);
         } else if ((($relevant_perm ?? TagInfo::TFM_PERM) & TagInfo::TF_OTHER_PRIVATE) === 0) {
@@ -950,6 +974,19 @@ class TagMap {
         }
         return $fl;
     }
+
+    // IACR start
+    /** Return true iff `$tag` is a chair tag that bot accounts may access.
+     * Only in the IACR fork: lets IACR's AI review bot use `~~ai_*` chair
+     * tags (see TagInfo::TF_BOT).
+     * @param string $tag
+     * @return bool */
+    static function is_bot_tag($tag) {
+        $n = strlen(TagInfo::BOT_TAG_PREFIX);
+        return strlen($tag) > $n
+            && strncasecmp($tag, TagInfo::BOT_TAG_PREFIX, $n) === 0;
+    }
+    // IACR end
 
     /** @param string $tag
      * @return bool */
@@ -1755,9 +1792,15 @@ class Tagger {
         if ($m[1] === "") {
             // OK
         } else if ($m[1] === "~~") {
+            // IACR start: bots may also name `~~ai_*` chair tags (see
+            // TagInfo::TF_BOT); upstream lacks the `is_bot` clause.
             if (($flags & self::NOCHAIR) !== 0
                 || (($flags & self::ALLOWCHAIR) === 0
-                    && !$this->user->is_chairlike())) {
+                    && !$this->user->is_chairlike()
+                    && !($this->user instanceof Contact
+                         && $this->user->is_bot()
+                         && TagMap::is_bot_tag($tag)))) {
+            // IACR end
                 return $this->set_error_code(self::NOCHAIR, $tag);
             }
         } else {

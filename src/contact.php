@@ -6456,10 +6456,19 @@ final class Contact extends ContactPermissions implements JsonSerializable {
                 return TagInfo::TFM_PERM_CHAIR;
             } else if ($this->is_manager()) {
                 return TagInfo::TFM_PERM_ADMIN;
-            } else if ($this->conf->check_any_required_tracks($this, Track::HIDDENTAG)) {
-                return TagInfo::TF_HIDDEN | TagInfo::TF_PC_PUBLIC | TagInfo::TF_PC;
             }
-            return TagInfo::TF_PC_PUBLIC | TagInfo::TF_PC;
+            // IACR start: bots may access `~~ai_*` chair tags (see
+            // TagInfo::TF_BOT). Restructured from upstream's two `return`s
+            // so the bot bit can be added.
+            $fl = TagInfo::TF_PC_PUBLIC | TagInfo::TF_PC;
+            if ($this->conf->check_any_required_tracks($this, Track::HIDDENTAG)) {
+                $fl |= TagInfo::TF_HIDDEN;
+            }
+            if ($this->is_bot()) {
+                $fl |= TagInfo::TF_BOT;
+            }
+            return $fl;
+            // IACR end
         }
         $rights = $this->rights($prow);
         if ($rights->tag_perm_bits !== null) {
@@ -6483,6 +6492,12 @@ final class Contact extends ContactPermissions implements JsonSerializable {
                 if ($this->conf->check_required_tracks($prow, $this, Track::HIDDENTAG)) {
                     $fl |= TagInfo::TF_HIDDEN;
                 }
+                // IACR start: unconflicted bots may access `~~ai_*` chair
+                // tags (see TagInfo::TF_BOT)
+                if ($this->is_bot()) {
+                    $fl |= TagInfo::TF_BOT;
+                }
+                // IACR end
             }
         }
         $rights->tag_perm_bits = $fl;
@@ -6571,9 +6586,13 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             if (!$this->scope_allows_some(TS::S_TAG_WRITE)) {
                 return 0;
             }
-            $fl = $this->tag_perm_flags(null) & TagInfo::TFM_PERM_EDIT;
+            // IACR start: keep the bot bit (see TagInfo::TF_BOT); upstream omits `TF_BOT`
+            $fl = $this->tag_perm_flags(null) & (TagInfo::TFM_PERM_EDIT | TagInfo::TF_BOT);
+            // IACR end
             if (!$this->scope_allows_some(TS::S_TAG_ADMIN)) {
-                return $fl & (TagInfo::TF_PC | TagInfo::TF_HIDDEN);
+                // IACR start: keep the bot bit (see TagInfo::TF_BOT); upstream omits `TF_BOT`
+                return $fl & (TagInfo::TF_PC | TagInfo::TF_HIDDEN | TagInfo::TF_BOT);
+                // IACR end
             } else if ($this->privChair) {
                 $fl |= TagInfo::TFM_READONLY;
             } else if ($this->is_manager()) {
@@ -6585,10 +6604,14 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         if (!$rights->scope_allows(TS::S_TAG_WRITE)) {
             return 0;
         }
-        $fl = $this->tag_perm_flags($prow) & TagInfo::TFM_PERM_EDIT;
+        // IACR start: keep the bot bit (see TagInfo::TF_BOT); upstream omits `TF_BOT`
+        $fl = $this->tag_perm_flags($prow) & (TagInfo::TFM_PERM_EDIT | TagInfo::TF_BOT);
+        // IACR end
         if (!$rights->scope_allows(TS::S_TAG_ADMIN)) {
             // capabilities derived from adminship require S_TAG_ADMIN
-            $fl &= TagInfo::TF_PC | TagInfo::TF_HIDDEN;
+            // IACR start: keep the bot bit (see TagInfo::TF_BOT); upstream omits `TF_BOT`
+            $fl &= TagInfo::TF_PC | TagInfo::TF_HIDDEN | TagInfo::TF_BOT;
+            // IACR end
         } else if ($this->privChair) {
             $fl |= TagInfo::TFM_READONLY;
             if (!$rights->is_admin()) {
@@ -6650,8 +6673,11 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         assert(!!$tag);
         $ufl = $this->tag_edit_flags(null);
         $tfl = $this->conf->tags()->edit_flags($tag, $this->contactId, 0);
-        return ($tfl & $ufl & TagInfo::TFM_PERM_EDIT) !== 0
+        // IACR start: bots may edit `~~ai_*` chair tags (see TagInfo::TF_BOT);
+        // upstream omits `TF_BOT`
+        return ($tfl & $ufl & (TagInfo::TFM_PERM_EDIT | TagInfo::TF_BOT)) !== 0
             && ($tfl & ~$ufl & TagInfo::TFM_EDIT_RESTRICT) === 0;
+        // IACR end
     }
 
     /** @param string $tag
@@ -6661,8 +6687,11 @@ final class Contact extends ContactPermissions implements JsonSerializable {
     function can_edit_tag(PaperInfo $prow, $tag, $previndex, $index) {
         $ufl = $this->tag_edit_flags($prow);
         $tfl = $this->conf->tags()->edit_flags($tag, $this->contactId, $index);
-        return ($tfl & $ufl & TagInfo::TFM_PERM_EDIT) !== 0
+        // IACR start: bots may edit `~~ai_*` chair tags (see TagInfo::TF_BOT);
+        // upstream omits `TF_BOT`
+        return ($tfl & $ufl & (TagInfo::TFM_PERM_EDIT | TagInfo::TF_BOT)) !== 0
             && ($tfl & ~$ufl & TagInfo::TFM_EDIT_RESTRICT) === 0;
+        // IACR end
     }
 
     /** @param string $tag

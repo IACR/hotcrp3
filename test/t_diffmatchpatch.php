@@ -854,6 +854,25 @@ class DiffMatchPatch_Tester {
         $this->assertEquals("[\"-\xe0\xa0\x96\",\"+\xe1\xa0\x97\"]", json_encode($diffs, JSON_UNESCAPED_UNICODE));
     }
 
+    // IACR start: upstream's test_1500_random_constructions edits at random
+    // byte offsets. Where /usr/share/dict/words has non-ASCII words (e.g.
+    // "ängler"), an edit can split a UTF-8 character, giving invalid UTF-8
+    // that diff_match_patch cannot round-trip, so the test failed at random.
+    // Edits now snap to character boundaries. Not a diff_match_patch bug.
+    /** Advance `$pos` past UTF-8 continuation bytes, so edits never split a
+     * character (the word list may contain non-ASCII words).
+     * @param string $s
+     * @param int $pos
+     * @return int */
+    static private function char_boundary($s, $pos) {
+        $n = strlen($s);
+        while ($pos < $n && (ord($s[$pos]) & 0xC0) === 0x80) {
+            ++$pos;
+        }
+        return $pos;
+    }
+    // IACR end
+
     function test_1500_random_constructions() {
         if (!is_readable("/usr/share/dict/words")) {
             return;
@@ -878,9 +897,10 @@ class DiffMatchPatch_Tester {
             for ($i = 0; $i !== $nc; ++$i) {
                 $type = mt_rand(0, 7);
                 $len = mt_rand(1, 100);
-                $pos = mt_rand(0, strlen($t1));
+                // IACR: char_boundary() calls (see above)
+                $pos = self::char_boundary($t1, mt_rand(0, strlen($t1)));
                 if ($type < 3) {
-                    $t1 = substr($t1, 0, $pos) . substr($t1, $pos + $len);
+                    $t1 = substr($t1, 0, $pos) . substr($t1, self::char_boundary($t1, $pos + $len));
                 } else {
                     $t1 = substr($t1, 0, $pos) . $words[mt_rand(0, $nwords - 1)] . " " . substr($t1, $pos);
                 }

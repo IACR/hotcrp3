@@ -98,6 +98,73 @@ class IACR_PdfWebhook_Tester {
         xassert_eqq($p["submitted"], true);
     }
 
+    function test_withdraw_and_revive_by_save() {
+        $p = $this->save((object) ["id" => $this->pid, "status" => "withdrawn"]);
+        xassert_eqq($p["events"], ["paper_withdrawn"]);
+        xassert_eqq($p["withdrawn"], true);
+        xassert_eqq($p["submitted"], false);
+        xassert_eqq($p["paper"]->status, "withdrawn");
+
+        // reviving to submitted is a new submission
+        $p = $this->save((object) ["id" => $this->pid, "status" => "submitted"]);
+        xassert_eqq($p["events"], ["submission_submitted", "paper_revived"]);
+        xassert_eqq($p["withdrawn"], false);
+        xassert_eqq($p["submitted"], true);
+    }
+
+    function test_revive_to_draft_by_save() {
+        $p = $this->save((object) ["id" => $this->pid, "status" => "withdrawn"]);
+        xassert_eqq($p["events"], ["paper_withdrawn"]);
+
+        // reviving to a draft must still tell AICheck the paper is active
+        $p = $this->save((object) ["id" => $this->pid, "status" => "draft"]);
+        xassert($p !== null);
+        xassert_eqq($p["events"], ["paper_revived"]);
+        xassert_eqq($p["withdrawn"], false);
+        xassert_eqq($p["submitted"], false);
+
+        $p = $this->save((object) ["id" => $this->pid, "status" => "submitted"]);
+        xassert_eqq($p["events"], ["submission_submitted"]);
+    }
+
+    /** @param string $action */
+    private function assign_status($action) {
+        PdfWebhook::$captured = [];
+        xassert_assign($this->u_root, "paper,action,notify\n{$this->pid},{$action},no\n");
+        $sent = PdfWebhook::$captured;
+        PdfWebhook::$captured = null;
+        return $sent;
+    }
+
+    function test_withdraw_and_revive_by_assignment() {
+        // not configured for AICheck: nothing is sent
+        xassert_eqq($this->assign_status("withdraw"), []);
+        xassert_eqq($this->assign_status("revive"), []);
+
+        $this->conf->set_opt("aicheckUrl", "https://aicheck.example.org/api/1.0/");
+        $this->conf->set_opt("aicheckSecret", "test secret");
+        $sent = $this->assign_status("withdraw");
+        xassert_eqq(count($sent), 1);
+        xassert_eqq($sent[0]["events"], ["paper_withdrawn"]);
+        xassert_eqq($sent[0]["pid"], $this->pid);
+        xassert_eqq($sent[0]["withdrawn"], true);
+        xassert_eqq($sent[0]["submitted"], false);
+        xassert_eqq($sent[0]["paper"]->status, "withdrawn");
+        xassert(isset($sent[0]["documents"]->submission));
+        xassert(!isset($sent[0]["paper"]->submission->filename));
+
+        // withdrawing again changes nothing, so sends nothing
+        xassert_eqq($this->assign_status("withdraw"), []);
+
+        $sent = $this->assign_status("revive");
+        xassert_eqq(count($sent), 1);
+        xassert_eqq($sent[0]["events"], ["paper_revived"]);
+        xassert_eqq($sent[0]["withdrawn"], false);
+        xassert_eqq($sent[0]["submitted"], true);
+        $this->conf->set_opt("aicheckUrl", null);
+        $this->conf->set_opt("aicheckSecret", null);
+    }
+
     function test_cleanup() {
         foreach (["Paper", "PaperConflict", "PaperOption", "PaperStorage", "PaperTopic"] as $table) {
             $this->conf->qe("delete from {$table} where paperId=?", $this->pid);

@@ -1,7 +1,7 @@
 <?php
 // iacr/pdf_webhook.php -- notify an external service (AICheck) when a
-// paper is saved: a PDF uploaded, the paper submitted, or its other fields
-// changed. The notice carries the paper's metadata, including authors, which
+// paper is saved: a PDF uploaded, the paper submitted, withdrawn or revived,
+// or its other fields changed. The notice carries the paper's metadata, including authors, which
 // an API token for a PC member or bot cannot read in a blind venue; the
 // receiver still fetches the PDFs through the HotCRP REST API.
 //
@@ -12,7 +12,12 @@
 //   $Opt["aicheckSecret"] = "...";     // HMAC-SHA256 key shared with the receiver
 //
 // Requires the one-line core patch that calls the "paper_saved" hook from
-// PaperStatus::log_save_activity().
+// PaperStatus::log_save_activity(), and the IACR patch to
+// Status_Assigner::execute() (src/assigners/a_status.php) that calls
+// pdf_webhook_status_changed() when a paper is withdrawn or revived. That is
+// how the paper page's Withdraw and Revive buttons work, and they never save
+// through PaperStatus. The patch calls the function directly, not as a hook,
+// so sites that already have the lines above need no new one.
 //
 // One POST per save that has at least one event. The body is JSON:
 //   "events": one or more of
@@ -21,11 +26,16 @@
 //       "submission_submitted"     the paper went from draft to submitted on
 //                                  this save (PaperStatus::SSF_NEWSUBMIT)
 //       "paper_updated"            another field changed (title, abstract,
-//                                  authors and their ORCID iDs, ...), or the
-//                                  save withdrew the paper
+//                                  authors and their ORCID iDs, ...)
+//       "paper_withdrawn"          the paper was withdrawn
+//       "paper_revived"            a withdrawn paper was revived, from the
+//                                  paper page or by a save; a save that
+//                                  revives it as submitted also sends
+//                                  "submission_submitted"
 //   "submitted": the paper's state after the save (timeSubmitted > 0): true
 //       for a submitted paper whatever the events, false for a draft or a
 //       withdrawn paper
+//   "withdrawn": true if the paper is withdrawn after the save
 //   "paper": the paper as HotCRP's root account sees it, in the format of
 //       GET /api/{p}/paper (PaperExport::paper_json): title, abstract,
 //       authors (with "orcid" and "orcid_confirmed"), contacts, topics,
@@ -39,25 +49,53 @@
 //       each {"dt", "hash"}, for the PDFs the paper has after the save
 // AICheck's copy of this list is the PaperWebhook docstring in its api.py.
 //
-// Saves that change nothing listed send nothing. Changes made outside a paper
-// save (withdrawing from the paper page, tags, decisions, assignments) do not
-// call this hook.
+// Saves that change nothing listed send nothing. Other changes made outside a
+// paper save (tags, decisions, review assignments) send nothing.
+
+/** Test seam: if an array, payloads are appended to it instead of sent. */
+class PdfWebhook {
+    /** @var ?list<array<string,mixed>> */
+    static public $captured = null;
+}
 
 function pdf_webhook_paper_saved(PaperStatus $ps) {
     $conf = $ps->conf;
     if (!$ps->paperId
-        || !($url = $conf->opt("aicheckUrl"))
-        || !($secret = $conf->opt("aicheckSecret"))
+        || !$conf->opt("aicheckUrl")
+        || !$conf->opt("aicheckSecret")
         || ($payload = pdf_webhook_payload($ps)) === null) {
         return;
     }
-    $url = rtrim($url, "/") . "/webhook/paper";
-    $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    if ($body === false) {
-        error_log("pdf_webhook #{$ps->paperId}: could not encode: " . json_last_error_msg());
+    pdf_webhook_send($conf, $payload);
+}
+
+/** Called by Status_Assigner (IACR patch) after a paper is withdrawn or
+ * revived, once the change is in the database. */
+function pdf_webhook_status_changed(Conf $conf, int $pid, bool $withdrawn) {
+    if (!$conf->opt("aicheckUrl") || !$conf->opt("aicheckSecret")) {
         return;
     }
-    $pid = $ps->paperId;
+    $prow = $conf->paper_by_id($pid, $conf->root_user(), ["topics" => true, "options" => true]);
+    if ($prow) {
+        pdf_webhook_send($conf, pdf_webhook_body($conf, $prow, [$withdrawn ? "paper_withdrawn" : "paper_revived"]));
+    }
+}
+
+/** Send a payload to AICheck, signed, after the response is flushed.
+ * @param array<string,mixed> $payload */
+function pdf_webhook_send(Conf $conf, $payload) {
+    if (is_array(PdfWebhook::$captured)) {
+        PdfWebhook::$captured[] = $payload;
+        return;
+    }
+    $url = rtrim($conf->opt("aicheckUrl"), "/") . "/webhook/paper";
+    $secret = $conf->opt("aicheckSecret");
+    $pid = $payload["pid"];
+    $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    if ($body === false) {
+        error_log("pdf_webhook #{$pid}: could not encode: " . json_last_error_msg());
+        return;
+    }
 
     // Send after the response is flushed (under PHP-FPM) so the author never waits.
     register_shutdown_function(function () use ($url, $secret, $body, $pid) {
@@ -107,16 +145,22 @@ function pdf_webhook_payload(PaperStatus $ps) {
         $events[] = "submission_submitted";      // draft -> ready for review
     }
     if (($ps->save_status() & PaperStatus::SSF_WITHDRAWN) !== 0) {
-        $updated = true;
-    }
-    if ($updated) {
+        $events[] = "paper_withdrawn";
+    } else if (($ps->save_status() & PaperStatus::SSF_REVIVED) !== 0) {
+        $events[] = "paper_revived";
+    } else if ($updated) {
         $events[] = "paper_updated";
     }
     if (empty($events)) {
         return null;
     }
+    return pdf_webhook_body($conf, $ps->saved_prow(), $events);
+}
 
-    $prow = $ps->saved_prow();
+/** The body of a webhook with these events, for the paper as saved.
+ * @param list<string> $events
+ * @return array<string,mixed> */
+function pdf_webhook_body(Conf $conf, PaperInfo $prow, $events) {
     $docs = [];
     foreach ([DTYPE_SUBMISSION => "submission", DTYPE_FINAL => "final"] as $dt => $key) {
         if (($doc = $prow->document($dt))) {
@@ -136,10 +180,11 @@ function pdf_webhook_payload(PaperStatus $ps) {
     return [
         "events" => $events,
         "conference" => $conf->opt("shortName"),
-        "pid" => $ps->paperId,
+        "pid" => $prow->paperId,
         "documents" => (object) $docs,
         "submitted" => $prow->timeSubmitted > 0,
-        "paper" => $pex->paper_json($ps->paperId),
+        "withdrawn" => $prow->timeWithdrawn > 0,
+        "paper" => $pex->paper_json($prow->paperId),
         "time" => time()
     ];
 }

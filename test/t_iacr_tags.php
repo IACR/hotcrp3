@@ -107,6 +107,14 @@ class IACR_Tags_Tester {
         xassert_eqq((new PaperSearch($this->u_varghese, "#~~ai_score"))->paper_ids(), []);
         xassert_eqq((new PaperSearch($this->u_chair, "#~~ai_score"))->paper_ids(), [1, 2]);
 
+        // as AICheck's pdf_check_tag does: set a value and remove a tag the
+        // paper lacks, in one request
+        $jr = call_api("=tags", $bot, ["addtags" => "~~ai_pages#7", "deltags" => "~~ai_over_page_limit"], $p1);
+        xassert_eqq($jr->ok, true);
+        $jr = call_api("=tags", $bot, ["addtags" => "~~ai_pages#9", "deltags" => "~~ai_over_page_limit"], $p1);
+        xassert_eqq($jr->ok, true);
+        xassert_eqq($this->conf->checked_paper_by_id(1)->tag_value("~~ai_pages"), 9.0);
+
         // bot can remove its tags
         $jr = call_api("=tags", $bot, ["deltags" => "~~ai_flag"], $p1);
         xassert_eqq($jr->ok, true);

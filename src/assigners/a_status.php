@@ -258,6 +258,22 @@ class Status_Assigner extends Assigner {
                 $aset->conf->update_paperacc_setting(min($vals));
             }, 0);
         }
+        // IACR start: tell AICheck (iacr/pdf_webhook.php) that the paper was
+        // withdrawn or revived, so it stops or resumes work on it. The paper
+        // page's Withdraw and Revive buttons run through this assigner, not
+        // PaperStatus, so the paper_saved hook never sees them. The function
+        // is called directly, not as a hook, so sites need no new line in
+        // conf/options.php; it exists only where that file loads
+        // pdf_webhook.php. Runs at cleanup, after the change is committed.
+        if (($withdrawn > 0) !== ($old_withdrawn > 0)
+            && function_exists("pdf_webhook_status_changed")
+            && $aset->conf->opt("aicheckSecret")) {
+            $pid = $this->pid;
+            $aset->register_cleanup_function("iacr_pdf_webhook {$pid}", function ($aset) use ($pid, $withdrawn) {
+                pdf_webhook_status_changed($aset->conf, $pid, $withdrawn > 0);
+            });
+        }
+        // IACR end
         if ($withdrawn > 0 && $old_withdrawn <= 0) {
             if ($this->item["_notify"] ?? true) {
                 $aset->register_cleanup_function("withdraw {$this->pid}", [$this, "notify_for_withdraw"]);

@@ -111,6 +111,7 @@ final class PaperStatus extends MessageSet {
     const SSF_ADMIN_UPDATE = 256;
     const SSF_PIDFAIL = 512;
     const SSF_WITHDRAWN = 1024;
+    const SSF_REVIVED = 2048;   // IACR: for iacr/pdf_webhook.php
 
     function __construct(Contact $user) {
         $this->conf = $user->conf;
@@ -2049,6 +2050,12 @@ final class PaperStatus extends MessageSet {
             && $this->prow->base_prop("timeWithdrawn") <= 0) {
             $this->_save_status |= self::SSF_WITHDRAWN;
         }
+        // IACR start: so iacr/pdf_webhook.php can tell AICheck
+        if ($this->prow->timeWithdrawn <= 0
+            && $this->prow->base_prop("timeWithdrawn") > 0) {
+            $this->_save_status |= self::SSF_REVIVED;
+        }
+        // IACR end
 
         // correct ADMIN_UPDATE for new papers: if administrator created the
         // paper and is not an author or contact, it's an admin update

@@ -754,7 +754,6 @@ class IACR_Orcid_Tester {
         $this->set_account_orcid("haak@_.com", self::O2 . "?");
         $pt = new PaperTable($qreq, $this->paper());
         $m = new ReflectionMethod("PaperTable", "authorData");
-        $m->setAccessible(true);
         $h = $m->invoke($pt, $this->paper()->author_list(), "col", null);
         xassert_str_contains($h, "ORCID " . self::O1 . " ✓</a>");
         xassert_str_contains($h, "ORCID " . self::O2 . "</a>");

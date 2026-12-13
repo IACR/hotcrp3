@@ -4,6 +4,7 @@
         "members": [
             "fresh_db",
             "Permission_Tester", "Tags_Tester", "IACR_Tags_Tester",
+            "IACR_RegisterVenue_Tester",
             "Tracks_Tester",
             "MeetingTracker_Tester", "Banners_Tester", "Session_Tester",
             "UserSecurity_Tester"

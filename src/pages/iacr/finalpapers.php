@@ -11,10 +11,6 @@ class IACR_FinalPapers {
     /** @var Conf */
     protected $conf;
 
-    /** Shared secrets for signing iacr.org API requests; defines
-     * get_hmac() and get_conf_message(). */
-    const HMAC_CONFIG = "/var/www/util/hotcrp/hmac.php";
-
     function __construct(Conf $conf) {
         $this->conf = $conf;
     }
@@ -62,13 +58,13 @@ class IACR_FinalPapers {
      * @param string $action
      * @return string */
     function api_url($action) {
-        require_once(self::HMAC_CONFIG);
+        require_once(SiteLoader::find("iacr/hmac.php"));
         $db = $this->conf->opt("dbName");
         $type = $this->conf->opt("iacrType");
         $year = $this->conf->opt("year");
         return "https://www.iacr.org/submit/api/?" . http_build_query([
             "action" => $action, "venue" => $type, "year" => $year, "shortName" => $db,
-            "auth" => get_hmac(get_conf_message($db, $type, $year))
+            "auth" => IACR_Hmac::sign(IACR_Hmac::conf_message($db, $type, $year))
         ]);
     }
 

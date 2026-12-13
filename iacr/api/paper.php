@@ -10,7 +10,7 @@ global $Opt;
 header('Content-Type: application/json');
 if ($Opt['iacrType'] !== $_GET['venue'] ||
     strval($Opt['year']) !== $_GET['year'] ||
-    isAuthenticated($_GET) !== TRUE) {
+    !IACR_Hmac::is_authenticated($_GET)) {
   showError('wrong year:' . $Opt['year']);
   exit;
 }

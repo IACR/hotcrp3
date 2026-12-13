@@ -11,7 +11,7 @@ if (!isset($_GET['auth'])) {
 }
 $msg = $Opt['shortName'] . ':' . $Opt['iacrType'];
 
-if (!hash_equals(get_hmac($msg), $_GET['auth'])) {
+if (!hash_equals(IACR_Hmac::sign($msg), $_GET['auth'])) {
   showError('Bad auth token');
   exit;
 }

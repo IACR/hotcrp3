@@ -1374,8 +1374,7 @@ class Checkbox_PaperOption extends PaperOption {
 }
 
 // IACR START
-require_once('/var/www/util/hotcrp/hmac.php');
-// for iacr_paperid and get_iacr_url
+// for iacr_paperid and get_iacr_url; util.php also loads the HMAC functions
 require_once(SiteLoader::find("iacr/api/util.php"));
 
 class IACRCB_PaperOption extends Checkbox_PaperOption {

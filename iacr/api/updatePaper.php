@@ -15,17 +15,17 @@ if (empty($_POST['email'])) {
   exit;
 }     
 
-$msg = get_paper_message($Opt['iacrType'],
-                         $Opt['year'],
-                         $_POST['paperId'],
-                         $_POST['email'],
-                         'hc',
-                         $Opt['dbName']);
+$msg = IACR_Hmac::paper_message($Opt['iacrType'],
+                                $Opt['year'],
+                                $_POST['paperId'],
+                                $_POST['email'],
+                                'hc',
+                                $Opt['dbName']);
 
-if (!hash_equals(get_hmac($msg), $_POST['auth'])) {
+if (!hash_equals(IACR_Hmac::sign($msg), $_POST['auth'])) {
   // 2023-11-30 added ability to authenticate from publish.iacr.org without year.
   $msg = $Opt['shortName'] . $_POST['paperId'] . $_POST['email'];
-  if (!hash_equals(get_hmac($msg), $_POST['auth'])) {
+  if (!hash_equals(IACR_Hmac::sign($msg), $_POST['auth'])) {
     showError('Bad auth token');
     exit;
   }

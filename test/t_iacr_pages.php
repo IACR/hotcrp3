@@ -355,16 +355,17 @@ class IACR_Pages_Tester {
     }
 
     function test_download_url() {
-        if (!file_exists(IACR_FinalPapers::HMAC_CONFIG)) {
-            return;
-        }
-        // builds the URL only; nothing is sent to iacr.org
+        // signed with test/iacr_hmac_key.php's dummy key; builds the URL
+        // only; nothing is sent to iacr.org
         $old_type = $this->conf->opt("iacrType");
         $this->conf->set_opt("iacrType", "crypto");
         $url = (new IACR_FinalPapers($this->conf))->api_url("download");
         $this->conf->set_opt("iacrType", $old_type);
         xassert_str_starts_with($url, "https://www.iacr.org/submit/api/?action=download&venue=crypto&");
         xassert_str_contains($url, "&shortName=" . urlencode($this->conf->opt("dbName")) . "&auth=");
+        $msg = $this->conf->opt("dbName") . ":crypto:" . $this->conf->opt("year");
+        xassert_eqq(IACR_Hmac::conf_message($this->conf->opt("dbName"), "crypto", $this->conf->opt("year")), $msg);
+        xassert_str_ends_with($url, "&auth=" . hash_hmac("sha256", $msg, "hotcrp-test-not-a-real-key"));
     }
 
     function test_copyrights() {

@@ -23,6 +23,9 @@ $Opt["updatesSite"] = false;
 // (IACR collects final versions elsewhere). Upstream's tests exercise it, so
 // restore its upstream behavior here, for tests only.
 $Opt["intrinsicOptions"] = '[{"id": -1, "merge": true, "exists_if": "phase:final"}]';
+// IACR: the real HMAC key file (/var/www/util/hotcrp/hmac_key.php) exists only on
+// IACR's servers; tests use a dummy key (see iacr/hmac.php).
+$Opt["iacrHmacFile"] = __DIR__ . "/iacr_hmac_key.php";
 $Opt["include"][] = "?test/localoptions.php";
 $Opt["hooks"]["send_mail"] = "MailChecker::send_hook";
 $Opt["workLockfilePrefix"] = "test/var/work";

@@ -230,7 +230,7 @@ function get_accepted_date($db, $paperId) {
   return $accepted;
 }
 
-require_once('/var/www/util/hotcrp/hmac.php');
+require_once(dirname(__DIR__) . "/hmac.php");
 /**
  * $optionId is one of IACR_FINAL_ID, IACR_SLIDES_ID, or IACR_VIDEO_ID
  * $paperId is the ID of the paper that this appears on.
@@ -241,7 +241,7 @@ function get_iacr_url($optionId, $paperId) {
   $email = Contact::$main_user->email;
   $iacrType = $Opt['iacrType'];
   $dbName = $Opt['dbName'];
-  $paper_msg = get_paper_message($iacrType,
+  $paper_msg = IACR_Hmac::paper_message($iacrType,
                                  $Opt['year'],
                                  $paperId,
                                  $email,
@@ -252,7 +252,7 @@ function get_iacr_url($optionId, $paperId) {
                      'paperId' => $paperId,
                      'email' => $email,
                      'shortName' => $dbName,
-                     'auth' => get_hmac($paper_msg),
+                     'auth' => IACR_Hmac::sign($paper_msg),
                      'app' => 'hc');
   switch($optionId) {
     case PaperOption::IACR_FINAL_ID:

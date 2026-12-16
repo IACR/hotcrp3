@@ -22,7 +22,7 @@ class Login_Tester {
         $this->user_chair = $conf->checked_user_by_email("chair@_.com");
         $this->cdb = $conf->contactdb();
 
-        $removables = ["newuser@hotcrp.com", "scapegoat2@baa.com", "firstchair@hotcrp.com", "cdbonly@hotcrp.com", "resetsid@hotcrp.com", "firstcdb@hotcrp.com", "freshsite@hotcrp.com", "nopassword@hotcrp.com"];
+        $removables = ["newuser@hotcrp.com", "scapegoat2@baa.com", "firstchair@hotcrp.com", "cdbonly@hotcrp.com", "resetsid@hotcrp.com", "firstcdb@hotcrp.com", "freshsite@hotcrp.com", "nopassword@hotcrp.com", "latecomer@hotcrp.com", "provisioned@hotcrp.com"];
         $this->conf->qe("delete from ContactInfo where email?a", $removables);
         if ($this->cdb !== null) {
             Dbl::qe($this->cdb, "delete from ContactInfo where email?a", $removables);
@@ -434,15 +434,14 @@ class Login_Tester {
         xassert_str_contains(urldecode($info["redirect"]), "redirect=paper/1");
     }
 
-    function test_forgot_urlencoded_email() {
-        // A still-urlencoded `email` is decoded before lookup. Whitespace
-        // the decoding introduces must not make the lookup miss an existing
-        // account, or request-supplied names would replace the stored ones
-        // on the password reset mail.
+    function test_forgot_untrimmed_email() {
+        // Whitespace around `email` doesn’t make the lookup miss an existing
+        // account; request-supplied names don’t replace the stored ones on
+        // the password reset mail.
         $this->conf->invalidate_caches("users");
         $user = Contact::make($this->conf);
         $qreq = TestQreq::post([
-            "email" => "marina%40poema.ru%20",
+            "email" => " marina@poema.ru\u{A0}\n",
             "firstName" => "Eve",
             "lastName" => "” <evil@_.com>, “Marina"
         ])->set_user($user)->set_page("forgotpassword");
@@ -713,13 +712,33 @@ class Login_Tester {
         $conf->refresh_settings();
     }
 
+    /** Enter the setup phase as on a new site, with no administrators.
+     * @return array<int,int> */
+    private function begin_setup_phase() {
+        $mask = Contact::ROLE_ADMIN | Contact::ROLE_CHAIR;
+        $roles = Dbl::fetch_iimap($this->conf->dblink, "select contactId, roles from ContactInfo where roles!=0 and (roles&?)!=0", $mask);
+        $this->conf->qe("update ContactInfo set roles=roles&~? where roles!=0 and (roles&?)!=0", $mask, $mask);
+        $this->conf->invalidate_caches("users");
+        $this->conf->save_setting("setupPhase", 1);
+        return $roles;
+    }
+
+    /** @param array<int,int> $roles */
+    private function end_setup_phase($roles) {
+        foreach ($roles as $cid => $r) {
+            $this->conf->qe("update ContactInfo set roles=? where contactId=?", $r, $cid);
+        }
+        $this->conf->invalidate_caches("users");
+        $this->conf->save_setting("setupPhase", null);
+    }
+
     function test_first_user_records_site_url() {
         // a new site has no site URL, but its first user can still sign up
         $conf = $this->conf;
         $old_site = $conf->opt("paperSite");
         $old_nav = Navigation::get();
         $this->derive_paper_site("http://fresh.example/test/");
-        $conf->save_setting("setupPhase", 1);
+        $roles = $this->begin_setup_phase();
         xassert_eqq($conf->safe_baseurl(), null);
         $user = Contact::make($conf);
         $rc = RenderCapture::make(TestQreq::get_page("newaccount")->set_user($user));
@@ -736,7 +755,7 @@ class Login_Tester {
             xassert_str_contains($redir->url ?? "", "http://fresh.example/test/resetpassword/hcpw0");
             xassert_eqq($conf->safe_baseurl(), "http://fresh.example/test");
         }
-        $conf->save_setting("setupPhase", null);
+        $this->end_setup_phase($roles);
         $conf->save_setting("opt.observedPaperSite", null);
         $conf->set_opt("paperSite", $old_site);
         Navigation::set($old_nav);
@@ -799,9 +818,39 @@ class Login_Tester {
         xassert_eqq($info["ok"], true);
     }
 
+    /** Under HTTP authentication, the web server authenticated the username
+     * as given, so sign-in looks up exactly that username: it is not
+     * trimmed into another account's. No sign-in URL-decodes usernames. */
+    function test_htauth_keeps_authenticated_username() {
+        $old_login_type = $this->conf->opt("loginType");
+        $this->conf->set_opt("loginType", "htauth");
+        $this->conf->set_opt("disableNewUsers", true);
+        $info = LoginHelper::login_info($this->conf, TestQreq::post(["email" => "chair@_.com"]));
+        xassert_eqq($info["ok"], true);
+        xassert_eqq($info["user"]->email, "chair@_.com");
+        foreach (["chair%40_.com", "%63hair%40_.com", "chair@_.com\x7F", "chair@_.com ", "\nchair@_.com", "\u{A0}chair@_.com", " \u{FEFF}chair@_.com"] as $email) {
+            $qreq = TestQreq::post(["email" => $email]);
+            $info = LoginHelper::login_info($this->conf, $qreq);
+            xassert_eqq($info["ok"], false);
+            xassert_eqq($qreq->email, $email);
+        }
+        $this->conf->set_opt("disableNewUsers", null);
+        $this->conf->set_opt("loginType", $old_login_type);
+
+        // password sign-in trims the email but doesn’t URL-decode it
+        $qreq = TestQreq::post(["email" => " chair%40_.com\n", "password" => "nope"]);
+        $info = LoginHelper::login_info($this->conf, $qreq);
+        xassert_eqq($info["ok"], false);
+        xassert_eqq($qreq->email, "chair%40_.com");
+        $qreq = TestQreq::post(["email" => " chair@_.com\n", "password" => "nope"]);
+        $info = LoginHelper::login_info($this->conf, $qreq);
+        xassert_eqq($info["ok"], false);
+        xassert_eqq($qreq->email, "chair@_.com");
+    }
+
     function test_setup_phase_requires_no_cdb() {
         $email = "firstcdb@hotcrp.com";
-        $this->conf->save_setting("setupPhase", 1);
+        $roles = $this->begin_setup_phase();
         $user = Contact::make($this->conf);
         $qreq = TestQreq::post(["email" => $email])->set_user($user)->set_page("newaccount");
         $redir = null;
@@ -821,16 +870,60 @@ class Login_Tester {
             xassert($u->privChair);
         }
         xassert(!$this->conf->setting("setupPhase"));
+        $this->end_setup_phase($roles);
+    }
+
+    /** @param string $email
+     * @return ?Redirection */
+    private function create_account_redirect($email) {
+        $user = Contact::make($this->conf);
+        $qreq = TestQreq::post(["email" => $email])->set_user($user)->set_page("newaccount");
+        try {
+            (new Signin_Page)->create_request($user, $qreq);
+        } catch (Redirection $redir) {
+            return $redir;
+        }
+        return null;
+    }
+
+    function test_setup_phase_requires_no_administrator() {
+        // a site with a chair is not in the setup phase, even if the
+        // setting remains
+        xassert($this->conf->fresh_user_by_email("chair@_.com")->privChair);
+        $this->conf->save_setting("setupPhase", 1);
+        $redir = $this->create_account_redirect("latecomer@hotcrp.com");
+        xassert(!!$redir);
+        xassert_not_str_contains($redir->url ?? "", "hcpw");
+        xassert_eqq($this->conf->fresh_user_by_email("latecomer@hotcrp.com")->roles, 0);
+        xassert(!$this->conf->setting("setupPhase"));
+    }
+
+    function test_setup_phase_keeps_roles() {
+        // a provisioned PC member who becomes the first user keeps PC
+        if ($this->cdb) {
+            return;
+        }
+        $email = "provisioned@hotcrp.com";
+        $this->us1->save_user((object) ["email" => $email, "roles" => "pc", "disablement" => 0]);
+        $this->conf->qe("update ContactInfo set password='' where email=?", $email);
+        $roles = $this->begin_setup_phase();
+        $redir = $this->create_account_redirect($email);
+        $u = $this->conf->fresh_user_by_email($email);
+        $this->end_setup_phase($roles);
+        $this->conf->qe("delete from ContactInfo where email=?", $email);
+        $this->conf->invalidate_caches("users", "pc");
+        xassert_str_contains($redir->url ?? "", "resetpassword/hcpw0");
+        xassert_eqq($u->roles & (Contact::ROLE_PC | Contact::ROLE_ADMIN), Contact::ROLE_PC | Contact::ROLE_ADMIN);
     }
 
     function test_login_first_user() {
         $email = "firstchair@hotcrp.com";
-        $this->conf->save_setting("setupPhase", 1);
-        $this->conf->invalidate_caches("users");
+        $roles = $this->begin_setup_phase();
 
         $user = Contact::make($this->conf);
         $qreq = TestQreq::post(["email" => $email])->set_user($user)->set_page("newaccount");
         $info = LoginHelper::new_account_info($this->conf, $qreq);
+        $this->end_setup_phase($roles);
         xassert_eqq($info["ok"], true);
         $u = $info["user"];
         xassert($u->contactId > 0);

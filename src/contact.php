@@ -295,6 +295,11 @@ final class Contact extends ContactPermissions implements JsonSerializable {
     const ACTIVATED_UINDEX_SHIFT = 8;
     /** @var int */
     private $_activated = 0;
+    // $_scope: scope of this request. Scope object identity is linked to
+    // permission state; if $hidden_papers, $_capabilities, or $_review_tokens
+    // are set, then $_scope MUST be non-null, and contact objects with the
+    // same identity ($contactId) but different permissions MUST have distinct
+    // TokenScope objects.
     /** @var ?TokenScope */
     private $_scope;
     /** @var ?ContactCounter */
@@ -399,6 +404,14 @@ final class Contact extends ContactPermissions implements JsonSerializable {
     /** @param Conf $conf */
     private function __construct($conf) {
         $this->conf = $conf;
+    }
+
+    function __clone() {
+        // a clone must not share rights cached for the original
+        if ($this->_scope) {
+            $this->_scope = clone $this->_scope;
+        }
+        $this->_last_rights = null;
     }
 
     /** @return Contact */
@@ -886,8 +899,15 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         return -1;
     }
 
-    /** @return Contact */
-    private function actas_user($x) {
+    /** Return a Contact for this user acting as the user identified by `$x`
+     * (an email, a user ID, or `admin`), or `$this` if that’s not allowed.
+     * The returned Contact carries the act-as restrictions: it cannot see
+     * papers on which this user is walled off by another administrator, its
+     * base user is `$this`, and it has `$this`’s token scope (whose subset
+     * selectors continue to be evaluated as `$this`).
+     * @param string $x
+     * @return Contact */
+    function actas_user($x) {
         // translate to email
         if (ctype_digit($x) && ($uid = stoi($x)) > 0) {
             $acct = $this->conf->user_by_id($uid);
@@ -905,9 +925,9 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         }
 
         // new account must exist
-        $u = $this->conf->user_by_email($email);
+        $u = $this->conf->fresh_user_by_email($email);
         if (!$u && validate_email($email)) {
-            $u = $this->conf->cdb_user_by_email($email);
+            $u = $this->conf->fresh_cdb_user_by_email($email);
             if (!$u && $this->conf->opt("debugShowSensitiveEmail")) {
                 $u = Contact::make_email($this->conf, $email)->store();
             }
@@ -919,15 +939,20 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         // cannot turn into a manager of conflicted papers
         if ($this->conf->setting("papermanager")) {
             $result = $this->conf->qe("select paperId from Paper join PaperConflict using (paperId) where managerContactId!=0 and managerContactId!=? and PaperConflict.contactId=? and conflictType>" . CONFLICT_MAXUNCONFLICTED, $this->contactXid, $this->contactXid);
-            // XXX should also consider setting papers that this user cannot administer
-            // XXX because of tracks
+            // XXX should also consider setting papers that this user cannot
+            // administer because of tracks
             while (($row = $result->fetch_row())) {
                 $u->hidden_papers[(int) $row[0]] = false;
             }
             Dbl::free($result);
         }
 
-        // otherwise ok
+        $u->_activated |= self::ACTIVATED_YES
+            | self::ACTIVATED_ACTAS
+            | ($this->_activated & self::ACTIVATED_TOKEN);
+        $u->_admin_base_user = $this;
+        $u->_hoturl_defaults["actas"] = $u->email;
+        $u->set_scope($this->_scope);
         return $u;
     }
 
@@ -953,13 +978,6 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             $actasuser = $this->actas_user($actas);
             if ($actasuser !== $this) {
                 $qreq->set_gsession("last_actas", $actasuser->email);
-                $actasuser->_activated |= self::ACTIVATED_ACTAS
-                    | ($this->_activated & self::ACTIVATED_TOKEN);
-                $actasuser->_admin_base_user = $this;
-                $actasuser->_hoturl_defaults["actas"] = $actasuser->email;
-                // token scope bounds the whole request; its subset
-                // selectors continue to be evaluated as `$this`
-                $actasuser->set_scope($this->_scope);
                 return $actasuser->activate($qreq, true, $userindex);
             }
         }
@@ -975,7 +993,7 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             foreach ($rtokens as $t) {
                 $this->_review_tokens[] = (int) $t;
             }
-            ++self::$rights_version;
+            $this->update_my_rights();
         }
 
         // print, resave, and/or gc named saved messages
@@ -2075,7 +2093,7 @@ final class Contact extends ContactPermissions implements JsonSerializable {
 
     /** @return bool */
     function has_capability() {
-        return $this->_capabilities !== null;
+        return $this->_capabilities !== null || $this->_review_tokens !== null;
     }
 
     /** @param string $name
@@ -3247,6 +3265,7 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             $this->contactXid = self::$next_xid--;
             $this->_rights_version = self::$rights_version - 1;
         }
+        $this->_scope = $this->_scope ?? $this->_base_scope();
         $this->_last_rights = null;
     }
 
@@ -3633,12 +3652,28 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         } else {
             $scope = null;
         }
+        $scope = $scope ?? $this->_base_scope();
         if ($scope !== $this->_scope) {
             $this->_scope = $scope;
             $this->update_my_rights();
             $this->_dangerous_track_mask = null;
         }
         return $this;
+    }
+
+    /** Return the base TokenScope suitable for this user. This is used when
+     * no explicit scope is given. It's `null` unless this Contact object has
+     * special permissions set (hidden papers, capabilities, review tokens),
+     * in which case we require a unique TokenScope object.
+     *
+     * @return ?TokenScope */
+    private function _base_scope() {
+        if (empty($this->hidden_papers)
+            && empty($this->_capabilities)
+            && empty($this->_review_tokens)) {
+            return null;
+        }
+        return new TokenScope(~0, null, $this);
     }
 
     /** @param int $scope
@@ -3829,10 +3864,8 @@ final class Contact extends ContactPermissions implements JsonSerializable {
      * @param PaperContactInfo $ci
      * @return bool */
     private function _compute_rights_allow_admin_0($prow, $ci) {
-        // Already checked isPC
-        if (isset($this->hidden_papers[$prow->paperId])) {
-            return false;
-        }
+        // Already checked isPC; independent of scope, capabilities, etc.
+        // (those are checked later)
         return $this->_root_user
             || $prow->managerContactId === $this->contactXid
             || ($this->privChair
@@ -3857,6 +3890,7 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         $hidden = isset($this->hidden_papers[$prow->paperId]);
 
         // check scope
+        $ci->scope = $this->_scope;
         if (($this->_overrides & self::OVERRIDE_SCOPE) !== 0) {
             $ci->scope_bits = ~0;
         } else if ($hidden) {
@@ -3922,22 +3956,26 @@ final class Contact extends ContactPermissions implements JsonSerializable {
             $cif |= PCI::CIF_ALLOW_PC;
         }
 
+        // review tokens lend their reviews’ roles
+        if ($this->_review_tokens !== null) {
+            foreach ($prow->reviews_by_user(0, $this->_review_tokens) as $rrow) {
+                $ci->mark_review($rrow);
+            }
+        }
+
         // check review accept capability
         if ($ci->reviewType == 0
             && $this->_capabilities !== null
             && ($ru = $this->reviewer_capability_user($prow->paperId))
             && ($rci = $prow->contact_info($ru))
             && $rci->conflictType <= CONFLICT_MAXUNCONFLICTED) {
-            if ($rci->review_status === 0) {
-                $rci->review_status = PCI::CIRS_DECLINED;
-            }
             // A review-accept link lends its reviewer's role so the holder can
             // read and write their own review. For a PC reviewer, confine the
             // link to that review (CIF_VIA_CAPABILITY): a signed-out holder
             // must not inherit external reviewers' laxer view of OTHER reviews.
             $ci->reviewType = $rci->reviewType;
             $ci->reviewRound = $rci->reviewRound;
-            $ci->review_status = $rci->review_status;
+            $ci->review_status = $rci->review_status ? : PCI::CIRS_DECLINED;
             if (!$allow_pc_broad && $ru->is_pc_member()) {
                 $cif |= PCI::CIF_VIA_CAPABILITY;
             }
@@ -4065,8 +4103,11 @@ final class Contact extends ContactPermissions implements JsonSerializable {
         if (($this->_overrides & self::OVERRIDE_SCOPE) !== 0) {
             $linkflags |= PCI::CIF_OVERRIDE_SCOPE;
         }
-        if ($linkflags !== 0) {
-            $ci = $ci->get_linked_rights(($ci->ciflags & PCI::CIFM_SET0) | $linkflags);
+        if ($this->has_capability()) {
+            $linkflags |= PCI::CIF_HAS_CAPABILITY;
+        }
+        if ($linkflags !== 0 || $this->_scope !== $ci->scope) {
+            $ci = $ci->get_linked_rights(($ci->ciflags & PCI::CIFM_SET0) | $linkflags, $this->_scope);
         }
 
         // set main rights

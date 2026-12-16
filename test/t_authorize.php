@@ -4063,6 +4063,46 @@ class Authorize_Tester {
         }
     }
 
+    /** OAuth sign-in ends the setup phase. The first user becomes
+     * administrator if no account has chair or administrator privilege. */
+    function test_oauth_signin_ends_setup_phase() {
+        $conf = $this->conf;
+        $late = "setup-late@hotcrp-oauth.org";
+        $first = "setup-first@hotcrp-oauth.org";
+        $mask = Contact::ROLE_ADMIN | Contact::ROLE_CHAIR;
+        $roles = [];
+        try {
+            $this->set_test_oauth_provider();
+
+            // a site with a chair: no promotion
+            $conf->save_setting("setupPhase", 1);
+            [$ok] = $this->oauth_signin($late, [], null);
+            xassert($ok);
+            xassert_eqq($conf->fresh_user_by_email($late)->roles, 0);
+            xassert(!$conf->setting("setupPhase"));
+
+            // a site with no administrator: the first user is promoted
+            $roles = Dbl::fetch_iimap($conf->dblink, "select contactId, roles from ContactInfo where roles!=0 and (roles&?)!=0", $mask);
+            $conf->qe("update ContactInfo set roles=roles&~? where roles!=0 and (roles&?)!=0", $mask, $mask);
+            $conf->invalidate_caches("users");
+            $conf->save_setting("setupPhase", 1);
+            [$ok] = $this->oauth_signin($first, [], null);
+            xassert($ok);
+            $u = $conf->fresh_user_by_email($first);
+            xassert_eqq($u->privChair, !$conf->contactdb());
+            xassert(!$conf->setting("setupPhase"));
+        } finally {
+            foreach ($roles as $cid => $r) {
+                $conf->qe("update ContactInfo set roles=? where contactId=?", $r, $cid);
+            }
+            $conf->save_setting("setupPhase", null);
+            $conf->set_opt("oAuthProviders", null);
+            $conf->refresh_settings();
+            $conf->qe("delete from ContactInfo where email?a", [$late, $first]);
+            $conf->invalidate_caches("users");
+        }
+    }
+
     /** With several providers configured, each sign-in button uses its own. */
     function test_oauth_provider_by_name() {
         $mk = function ($name, $host) {
@@ -4190,6 +4230,80 @@ class Authorize_Tester {
         xassert($t1->consume());
         xassert(!$t2->consume());
         xassert(!$t1->consume());
+        $tok->delete();
+    }
+
+    /** Recording a use doesn't write validity, so a request that loaded a
+     * token before its owner revoked it leaves the revocation in place. */
+    function test_token_use_keeps_revocation() {
+        $tok = (new TokenInfo($this->conf, TokenInfo::BEARER))
+            ->set_token_pattern("hct_[30]")
+            ->set_invalid_in(30 * 86400)
+            ->set_expires_in(37 * 86400)
+            ->insert();
+        xassert(!!$tok->salt);
+        $t1 = TokenInfo::find($tok->salt, $this->conf);
+        $t2 = TokenInfo::find($tok->salt, $this->conf);
+        xassert($t1->is_active(TokenInfo::BEARER));
+        $t2->set_invalid()
+            ->set_expires_in(Authorization_Token::BEARER_RETENTION)
+            ->update();
+        $t1->update_use(86400)->update();
+        $t3 = TokenInfo::find($tok->salt, $this->conf);
+        xassert(!$t3->is_active());
+        xassert_eqq($t3->timeInvalid, Conf::$now - 1);
+        xassert_eqq($t3->timeExpires, Conf::$now + Authorization_Token::BEARER_RETENTION);
+        xassert_eqq($t3->timeUsed, Conf::$now);
+        xassert_eqq($t3->useCount, 1);
+        // changing validity doesn't write a stale use count
+        $tok->set_invalid()->update();
+        xassert_eqq(TokenInfo::find($tok->salt, $this->conf)->useCount, 1);
+        $tok->delete();
+    }
+
+    /** `extend_validity` and `extend_expiry` apply only if the stored times
+     * are the ones loaded; explicit settings always apply. */
+    function test_token_extension_is_compare_and_swap() {
+        $tok = (new TokenInfo($this->conf, TokenInfo::REVIEWACCEPT))
+            ->set_token_pattern("hcra999999[16]")
+            ->set_invalid_in(45 * 86400)
+            ->set_expires_in(60 * 86400)
+            ->insert();
+        xassert(!!$tok->salt);
+
+        // uncontended extension
+        $t1 = TokenInfo::find($tok->salt, $this->conf);
+        $t1->extend_validity(120 * 86400)->extend_expiry(180 * 86400)->update();
+        $t3 = TokenInfo::find($tok->salt, $this->conf);
+        xassert_eqq($t3->timeInvalid, Conf::$now + 120 * 86400);
+        xassert_eqq($t3->timeExpires, Conf::$now + 180 * 86400);
+
+        // extension loses to a concurrent limit, but its use is recorded
+        $t1 = TokenInfo::find($tok->salt, $this->conf);
+        $t2 = TokenInfo::find($tok->salt, $this->conf);
+        $t2->set_invalid_in(86400)->set_expires_in(86400)->update();
+        $t1->update_use(0)->extend_validity(200 * 86400)->extend_expiry(300 * 86400)->update();
+        $t3 = TokenInfo::find($tok->salt, $this->conf);
+        xassert_eqq($t3->timeInvalid, Conf::$now + 86400);
+        xassert_eqq($t3->timeExpires, Conf::$now + 86400);
+        xassert_eqq($t3->useCount, 1);
+
+        // each time is compared separately
+        $t1 = TokenInfo::find($tok->salt, $this->conf);
+        $t2 = TokenInfo::find($tok->salt, $this->conf);
+        $t2->set_invalid()->update();
+        $t1->extend_validity(200 * 86400)->extend_expiry(300 * 86400)->update();
+        $t3 = TokenInfo::find($tok->salt, $this->conf);
+        xassert_eqq($t3->timeInvalid, Conf::$now - 1);
+        xassert_eqq($t3->timeExpires, Conf::$now + 300 * 86400);
+
+        // an explicit setting applies whatever is stored
+        $t1 = TokenInfo::find($tok->salt, $this->conf);
+        $t2 = TokenInfo::find($tok->salt, $this->conf);
+        $t2->set_invalid_in(86400)->update();
+        $t1->set_invalid_in(5 * 86400)->extend_validity(10 * 86400)->update();
+        $t3 = TokenInfo::find($tok->salt, $this->conf);
+        xassert_eqq($t3->timeInvalid, Conf::$now + 10 * 86400);
         $tok->delete();
     }
 
@@ -5965,6 +6079,11 @@ class Authorize_Tester {
                         Contact::CF_UDISABLED, $bot->contactId);
         $this->conf->invalidate_caches("users", "pc");
         xassert_eqq($try($this->u_chair, $bot->email), [true, $bot->email]);
+        // a disabled chair keeps their role, but cannot make a grant
+        $this->u_chair->set_prop("cflags", $this->u_chair->cflags | Contact::CF_UDISABLED);
+        xassert_eqq($try($this->u_chair, $bot->email), [false, null]);
+        $this->u_chair->abort_prop();
+        xassert_eqq($try($this->u_chair, $bot->email), [true, $bot->email]);
 
         // `allow_if` is evaluated against the account the grant speaks as: a
         // chair-only client cannot be granted to a bot, even by a chair, since
@@ -6026,6 +6145,12 @@ class Authorize_Tester {
         xassert_str_contains($chair, "Sign in as a bot");
         $pc = $render($this->u_mgbaker, $jr->client_id, "https://dall.com/");
         xassert(!str_contains($pc, "Sign in as a bot"));
+        // nor is a disabled chair, who can still choose another account
+        $this->u_chair->set_prop("cflags", $this->u_chair->cflags | Contact::CF_UDISABLED);
+        $out = $render($this->u_chair, $jr->client_id, "https://dall.com/");
+        $this->u_chair->abort_prop();
+        xassert_str_contains($out, "Use another account");
+        xassert(!str_contains($out, "Sign in as a bot"));
         // the entry point does not name the accounts it leads to
         xassert(!str_contains($chair, $bot->email));
 

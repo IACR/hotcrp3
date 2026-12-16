@@ -22,7 +22,9 @@ class PaperOption implements JsonSerializable {
     const IACR_PUBTYPE_ID = 3777;
     const IACR_SUBMISSIONURL_ID = 3888;
     const IACR_FORMER_DOI_ID = 4001;
-    const IACR_CONFIRMED_AUTHOR_ID = 4010;
+    const IACR_DESIGNATED_AUTHOR_ID = 4010;
+    const IACR_AI_DISCLOSURE_ID = 4020;
+    const IACR_AI_REVIEW_ID = 4030;
     // IACR end
     /** @var Conf
      * @readonly */
@@ -188,6 +190,11 @@ class PaperOption implements JsonSerializable {
         } else {
             $this->required = self::REQ_REGISTER;
         }
+        // IACR start
+        if (self::is_iacr_submit_required_id($this->id)) {
+            $this->required = self::REQ_SUBMIT;
+        }
+        // IACR end
 
         $vis = $args->visibility ?? null;
         if ($vis !== null) {
@@ -303,7 +310,19 @@ class PaperOption implements JsonSerializable {
         return $id === self::IACR_FINAL_ID
             || $id === self::IACR_COPYRIGHT_ID
             || $id === self::IACR_PUBTYPE_ID
-            || $id === self::IACR_FORMER_DOI_ID;
+            || $id === self::IACR_FORMER_DOI_ID
+            || $id === self::IACR_DESIGNATED_AUTHOR_ID
+            || $id === self::IACR_AI_DISCLOSURE_ID
+            || $id === self::IACR_AI_REVIEW_ID;
+    }
+
+    /** Return true iff `$id` is an IACR field that must always be filled in
+     * to complete a submission, whatever its stored `required` setting.
+     * @param int $id
+     * @return bool */
+    static function is_iacr_submit_required_id($id) {
+        return $id === self::IACR_AI_DISCLOSURE_ID
+            || $id === self::IACR_AI_REVIEW_ID;
     }
     // IACR end
 
@@ -1417,7 +1436,7 @@ class IACRCB_PaperOption extends Checkbox_PaperOption {
    checkbox when it has been completed.
    */
 
-Class IACRLink_PaperOption extends PaperOption {
+class IACRLink_PaperOption extends PaperOption {
     function __construct(Conf $conf, $args) {
         // Ensure json_key is initialized on the spec object
         $oid = $args->option_id ?? $args->id;

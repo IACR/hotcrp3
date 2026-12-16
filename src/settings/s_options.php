@@ -335,6 +335,12 @@ class Options_SettingParser extends SettingParser {
     }
 
     function print_required(SettingValues $sv) {
+        // IACR start
+        if (PaperOption::is_iacr_submit_required_id($this->sfs->option_id)) {
+            $sv->print_control_group("sf/{$this->ctr}/required", "Required", "At submission (IACR field)", ["horizontal" => true]);
+            return;
+        }
+        // IACR end
         $klass = null;
         if ($this->sfs->type === "checkbox") {
             $klass = "uich js-settings-sf-checkbox-required";
@@ -797,8 +803,8 @@ class Options_SettingParser extends SettingParser {
             // IACR start: a new designated-author field takes its fixed ID
             // when that is free
             if ($sfs->type === "designatedauthor"
-                && $this->iacr_claim_option_id($sv, PaperOption::IACR_CONFIRMED_AUTHOR_ID)) {
-                $sfs->id = $sfs->option_id = PaperOption::IACR_CONFIRMED_AUTHOR_ID;
+                && $this->iacr_claim_option_id($sv, PaperOption::IACR_DESIGNATED_AUTHOR_ID)) {
+                $sfs->id = $sfs->option_id = PaperOption::IACR_DESIGNATED_AUTHOR_ID;
                 return;
             }
             // IACR end
@@ -1037,6 +1043,12 @@ class Options_SettingParser extends SettingParser {
                 }
                 continue;
             }
+            // IACR start
+            if (PaperOption::is_iacr_submit_required_id($sfs->option_id)
+                && $sfs->required !== PaperOption::REQ_SUBMIT) {
+                $sv->error_at("sf/{$ctr}/required", "<0>This IACR field is always required at submission");
+            }
+            // IACR end
             if ($sfs->display === "title"
                 && $sfs->id !== "title") {
                 $sv->warning_at("sf/{$ctr}/display", "<0>The ‘title’ position is reserved for the intrinsic title field");

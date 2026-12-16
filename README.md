@@ -51,7 +51,7 @@ page alongside HotCRP's own types.
     completing the submission gives an error.
   - Because it identifies an author, it is never shown to people who cannot
     see the authors.
-  - The first one added gets the fixed ID `IACR_CONFIRMED_AUTHOR_ID` (4010)
+  - The first one added gets the fixed ID `IACR_DESIGNATED_AUTHOR_ID` (4010)
     if that ID is free; any others get ordinary IDs.
 
 Some IACR fields also rely on fixed option IDs, defined as constants on
@@ -67,10 +67,17 @@ installs them with these IDs, and other code finds them by ID:
 | `IACR_PUBTYPE_ID` | 3777 | Publication type, e.g. Research, SoK, Corrigendum |
 | `IACR_SUBMISSIONURL_ID` | 3888 | URL of an earlier submission, used to recover its submission date |
 | `IACR_FORMER_DOI_ID` | 4001 | DOI of the paper a Corrigendum or Addendum corrects |
-| `IACR_CONFIRMED_AUTHOR_ID` | 4010 | Designated author |
+| `IACR_DESIGNATED_AUTHOR_ID` | 4010 | Designated author |
+| `IACR_AI_DISCLOSURE_ID` | 4020 | AI disclosure |
+| `IACR_AI_REVIEW_ID` | 4030 | AI review |
 
-Chairs cannot delete the final-version, copyright, publication-type and former-DOI
-fields (see `PaperOption::is_iacr_undeletable_id()`). On the settings page,
+Chairs cannot delete the final-version, copyright, publication-type,
+former-DOI, designated-author, AI-disclosure and AI-review fields, because
+outside servers look them up by ID (see `PaperOption::is_iacr_undeletable_id()`).
+The AI-disclosure and AI-review fields are also always required to complete a
+submission, whatever the setup script stores; the settings page shows Required
+as fixed and refuses a change (see `PaperOption::is_iacr_submit_required_id()`).
+On the settings page,
 fields with IDs 3333–4001 are styled as IACR fields (the `iacroption` class),
 and `stylesheets/iacr.css` hides their Required, Visibility and Display
 controls. The designated-author field (4010) is shown as an ordinary field, so

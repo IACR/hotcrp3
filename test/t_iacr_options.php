@@ -16,7 +16,8 @@ class IACR_Options_Tester {
     const TEST_OPTION_IDS = [
         PaperOption::IACR_COPYRIGHT_ID, PaperOption::IACR_PUBTYPE_ID,
         PaperOption::IACR_FORMER_DOI_ID, 3999,
-        PaperOption::IACR_CONFIRMED_AUTHOR_ID
+        PaperOption::IACR_DESIGNATED_AUTHOR_ID,
+        PaperOption::IACR_AI_DISCLOSURE_ID, PaperOption::IACR_AI_REVIEW_ID
     ];
 
     function __construct(Conf $conf) {
@@ -41,7 +42,9 @@ class IACR_Options_Tester {
             ["id" => 1, "name" => "Calories", "type" => "numeric", "order" => 7, "display" => "rest"],
             ["id" => PaperOption::IACR_COPYRIGHT_ID, "name" => "IACR Copyright Agreement", "type" => "text", "order" => 8],
             ["id" => PaperOption::IACR_FORMER_DOI_ID, "name" => "Former DOI", "type" => "text", "order" => 9],
-            ["id" => 3999, "name" => "Ordinary field", "type" => "text", "order" => 10]
+            ["id" => 3999, "name" => "Ordinary field", "type" => "text", "order" => 10],
+            ["id" => PaperOption::IACR_AI_DISCLOSURE_ID, "name" => "AI disclosure", "type" => "text", "order" => 11],
+            ["id" => PaperOption::IACR_AI_REVIEW_ID, "name" => "AI review", "type" => "text", "order" => 12]
         ]));
         $this->conf->invalidate_caches("options");
 
@@ -61,8 +64,19 @@ class IACR_Options_Tester {
             xassert(!str_contains($edit, "js-settings-sf-move delete"));
         }
         xassert_eqq(preg_match('/<div id="sf\/\d+\/edit" class="[^"]*\boption-3999\b[^"]*\biacroption\b/', $html), 0);
+        // the AI fields have no delete button
+        foreach ([PaperOption::IACR_AI_DISCLOSURE_ID, PaperOption::IACR_AI_REVIEW_ID] as $id) {
+            xassert_eqq(preg_match('/<div id="sf\/(\d+)\/edit" class="[^"]*\boption-' . $id . '\b/', $html, $m), 1);
+            $ctr = $m[1];
+            $p0 = strpos($html, "<div id=\"sf/{$ctr}/edit\"");
+            $p1 = strpos($html, "<div id=\"sf/" . ($ctr + 1) . "/", $p0) ?: strlen($html);
+            $edit = substr($html, $p0, $p1 - $p0);
+            xassert_str_contains($edit, "This IACR field cannot be deleted.");
+            xassert(!str_contains($edit, "js-settings-sf-move delete"));
+        }
 
-        foreach ([PaperOption::IACR_COPYRIGHT_ID, PaperOption::IACR_FORMER_DOI_ID] as $id) {
+        foreach ([PaperOption::IACR_COPYRIGHT_ID, PaperOption::IACR_FORMER_DOI_ID,
+                  PaperOption::IACR_AI_DISCLOSURE_ID, PaperOption::IACR_AI_REVIEW_ID] as $id) {
             xassert(PaperOption::is_iacr_undeletable_id($id));
             $sv = SettingValues::make_request($this->u_chair, [
                 "has_sf" => 1,
@@ -84,6 +98,84 @@ class IACR_Options_Tester {
         xassert($sv->execute(), $sv->full_feedback_text());
         xassert_eqq($this->conf->option_by_id(3999), null);
         xassert(!!$this->conf->option_by_id(PaperOption::IACR_FORMER_DOI_ID));
+
+        $this->restore_options();
+    }
+
+    function test_ai_fields_required_at_submission() {
+        // the setup script may not mark them required; they are anyway
+        $this->conf->save_refresh_setting("options", 1, json_encode_db([
+            ["id" => PaperOption::IACR_AI_DISCLOSURE_ID, "name" => "AI disclosure", "type" => "text", "order" => 11],
+            ["id" => PaperOption::IACR_AI_REVIEW_ID, "name" => "AI review", "type" => "text", "order" => 12, "required" => false]
+        ]));
+        $this->conf->invalidate_caches("options");
+        $ids = [PaperOption::IACR_AI_DISCLOSURE_ID, PaperOption::IACR_AI_REVIEW_ID];
+        foreach ($ids as $id) {
+            xassert(PaperOption::is_iacr_submit_required_id($id));
+            xassert_eqq($this->conf->checked_option_by_id($id)->required, PaperOption::REQ_SUBMIT);
+        }
+        xassert(!PaperOption::is_iacr_submit_required_id(PaperOption::IACR_FORMER_DOI_ID));
+
+        // the settings form shows Required as fixed, with no menu
+        $sv = new SettingValues($this->u_chair);
+        ob_start();
+        $sv->print("options");
+        $html = ob_get_clean();
+        foreach ($ids as $id) {
+            xassert_eqq(preg_match('/<div id="sf\/(\d+)\/edit" class="[^"]*\boption-' . $id . '\b/', $html, $m), 1);
+            $ctr = $m[1];
+            $p0 = strpos($html, "<div id=\"sf/{$ctr}/edit\"");
+            $p1 = strpos($html, "<div id=\"sf/" . ($ctr + 1) . "/", $p0) ?: strlen($html);
+            $edit = substr($html, $p0, $p1 - $p0);
+            xassert_str_contains($edit, "At submission (IACR field)");
+            xassert(!str_contains($edit, "name=\"sf/{$ctr}/required\""));
+        }
+
+        // chairs cannot make them optional, but can still rename them
+        foreach ($ids as $id) {
+            $sv = SettingValues::make_request($this->u_chair, [
+                "has_sf" => 1,
+                "sf/1/id" => (string) $id,
+                "sf/1/required" => "0"
+            ]);
+            xassert(!$sv->execute());
+            xassert_str_contains($sv->full_feedback_text(), "This IACR field is always required at submission");
+            xassert_eqq($this->conf->checked_option_by_id($id)->required, PaperOption::REQ_SUBMIT);
+        }
+        $sv = SettingValues::make_request($this->u_chair, [
+            "has_sf" => 1,
+            "sf/1/id" => (string) PaperOption::IACR_AI_DISCLOSURE_ID,
+            "sf/1/name" => "Use of AI"
+        ]);
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->checked_option_by_id(PaperOption::IACR_AI_DISCLOSURE_ID)->name, "Use of AI");
+
+        // a draft can be saved without them, but cannot be submitted
+        // until both are filled in
+        $dopt = $this->conf->checked_option_by_id(PaperOption::IACR_AI_DISCLOSURE_ID);
+        $ropt = $this->conf->checked_option_by_id(PaperOption::IACR_AI_REVIEW_ID);
+        $ps = new PaperStatus($this->conf->root_user());
+        $ps->save_paper_json((object) ["id" => 1, "status" => "draft"]);
+        xassert(!$ps->has_error(), $ps->full_feedback_text());
+        xassert($this->conf->checked_paper_by_id(1)->timeSubmitted <= 0);
+
+        $ps = new PaperStatus($this->conf->root_user());
+        $ps->save_paper_json((object) [
+            "id" => 1, "status" => "submitted", $dopt->json_key() => "None"
+        ]);
+        xassert($ps->has_problem());
+        xassert_str_contains($ps->full_feedback_text(), "Entry required to complete submission");
+        xassert($this->conf->checked_paper_by_id(1)->timeSubmitted <= 0);
+
+        $ps = new PaperStatus($this->conf->root_user());
+        $ps->save_paper_json((object) [
+            "id" => 1, "status" => "submitted",
+            $dopt->json_key() => "None", $ropt->json_key() => "No"
+        ]);
+        xassert(!$ps->has_error(), $ps->full_feedback_text());
+        $p1 = $this->conf->checked_paper_by_id(1);
+        xassert_eqq($p1->option(PaperOption::IACR_AI_DISCLOSURE_ID)->data(), "None");
+        xassert($p1->timeSubmitted > 0);
 
         $this->restore_options();
     }
@@ -188,7 +280,7 @@ class IACR_Options_Tester {
 
     private function install_designated_author_field() {
         $this->conf->save_refresh_setting("options", 1, json_encode_db([
-            ["id" => PaperOption::IACR_CONFIRMED_AUTHOR_ID, "name" => "Designated author", "type" => "designatedauthor", "order" => 8]
+            ["id" => PaperOption::IACR_DESIGNATED_AUTHOR_ID, "name" => "Designated author", "type" => "designatedauthor", "order" => 8]
         ]));
         $this->conf->invalidate_caches("options");
     }
@@ -206,7 +298,7 @@ class IACR_Options_Tester {
      * @param ?list<array{string,string}> $authors
      * @return PaperStatus */
     private function check_designated_author($designated, $authors = null) {
-        $opt = $this->conf->checked_option_by_id(PaperOption::IACR_CONFIRMED_AUTHOR_ID);
+        $opt = $this->conf->checked_option_by_id(PaperOption::IACR_DESIGNATED_AUTHOR_ID);
         $pj = (object) ["id" => 1, "status" => "submitted", $opt->json_key() => $designated];
         if ($authors !== null) {
             $pj->authors = self::authors_json($authors);
@@ -219,7 +311,7 @@ class IACR_Options_Tester {
 
     function test_designated_author() {
         $this->install_designated_author_field();
-        $opt = $this->conf->checked_option_by_id(PaperOption::IACR_CONFIRMED_AUTHOR_ID);
+        $opt = $this->conf->checked_option_by_id(PaperOption::IACR_DESIGNATED_AUTHOR_ID);
         xassert($opt instanceof DesignatedAuthor_PaperOption);
         // it names an author, so it is hidden when the authors are
         xassert_eqq($opt->visibility(), PaperOption::VIS_AUTHOR);
@@ -230,14 +322,14 @@ class IACR_Options_Tester {
         $ps->save_paper_json((object) ["id" => 1, $opt->json_key() => "ESTRIN@usc.edu"]);
         xassert(!$ps->has_problem(), $ps->full_feedback_text());
         $p1 = $this->conf->checked_paper_by_id(1);
-        xassert_eqq($p1->option(PaperOption::IACR_CONFIRMED_AUTHOR_ID)->data(), "estrin@USC.edu");
+        xassert_eqq($p1->option(PaperOption::IACR_DESIGNATED_AUTHOR_ID)->data(), "estrin@USC.edu");
         $fr = new FieldRender(FieldRender::CFTEXT, $this->u_chair);
-        $opt->render($fr, $p1->option(PaperOption::IACR_CONFIRMED_AUTHOR_ID));
+        $opt->render($fr, $p1->option(PaperOption::IACR_DESIGNATED_AUTHOR_ID));
         xassert_eqq($fr->value, "Deborah Estrin <estrin@USC.edu>");
 
         // JSON export gives email and name; the object form imports
         $pex = new PaperExport($this->u_chair);
-        $j = $opt->value_export_json($p1->option(PaperOption::IACR_CONFIRMED_AUTHOR_ID), $pex);
+        $j = $opt->value_export_json($p1->option(PaperOption::IACR_DESIGNATED_AUTHOR_ID), $pex);
         xassert_eqq($j->email, "estrin@USC.edu");
         xassert_eqq($j->name, "Deborah Estrin");
         $ps = $this->check_designated_author((object) ["email" => "van@ee.lbl.gov"]);
@@ -294,11 +386,11 @@ class IACR_Options_Tester {
         // the paper was not changed by the checks above; clear the field
         $p1 = $this->conf->checked_paper_by_id(1);
         xassert_eqq(count($p1->author_list()), 4);
-        xassert_eqq($p1->option(PaperOption::IACR_CONFIRMED_AUTHOR_ID)->data(), "estrin@USC.edu");
+        xassert_eqq($p1->option(PaperOption::IACR_DESIGNATED_AUTHOR_ID)->data(), "estrin@USC.edu");
         $ps = new PaperStatus($this->conf->root_user());
         $ps->save_paper_json((object) ["id" => 1, $opt->json_key() => ""]);
         xassert(!$ps->has_problem(), $ps->full_feedback_text());
-        xassert(!$this->conf->checked_paper_by_id(1)->option_present(PaperOption::IACR_CONFIRMED_AUTHOR_ID));
+        xassert(!$this->conf->checked_paper_by_id(1)->option_present(PaperOption::IACR_DESIGNATED_AUTHOR_ID));
         $this->restore_options();
     }
 
@@ -322,7 +414,7 @@ class IACR_Options_Tester {
             "sf/1/type" => "designatedauthor"
         ]);
         xassert($sv->execute(), $sv->full_feedback_text());
-        $opt = $this->conf->option_by_id(PaperOption::IACR_CONFIRMED_AUTHOR_ID);
+        $opt = $this->conf->option_by_id(PaperOption::IACR_DESIGNATED_AUTHOR_ID);
         xassert($opt instanceof DesignatedAuthor_PaperOption);
         xassert_eqq($opt->name, "Designated author");
         xassert_eqq($opt->visibility(), PaperOption::VIS_AUTHOR);
@@ -333,8 +425,34 @@ class IACR_Options_Tester {
         ob_start();
         $sv->print("options");
         $html = ob_get_clean();
-        xassert_eqq(preg_match('/<div id="sf\/\d+\/edit" class="[^"]*\boption-' . PaperOption::IACR_CONFIRMED_AUTHOR_ID . '\b/', $html), 1);
-        xassert_eqq(preg_match('/<div id="sf\/\d+\/edit" class="[^"]*\boption-' . PaperOption::IACR_CONFIRMED_AUTHOR_ID . '\b[^"]*\biacroption\b/', $html), 0);
+        xassert_eqq(preg_match('/<div id="sf\/\d+\/edit" class="[^"]*\boption-' . PaperOption::IACR_DESIGNATED_AUTHOR_ID . '\b/', $html), 1);
+        xassert_eqq(preg_match('/<div id="sf\/\d+\/edit" class="[^"]*\boption-' . PaperOption::IACR_DESIGNATED_AUTHOR_ID . '\b[^"]*\biacroption\b/', $html), 0);
+
+        // external systems depend on its ID, so it cannot be deleted...
+        xassert(PaperOption::is_iacr_undeletable_id(PaperOption::IACR_DESIGNATED_AUTHOR_ID));
+        preg_match('/<div id="sf\/(\d+)\/edit" class="[^"]*\boption-' . PaperOption::IACR_DESIGNATED_AUTHOR_ID . '\b/', $html, $m);
+        $p0 = strpos($html, "<div id=\"sf/{$m[1]}/edit\"");
+        $p1 = strpos($html, "<div id=\"sf/" . ($m[1] + 1) . "/", $p0) ?: strlen($html);
+        $edit = substr($html, $p0, $p1 - $p0);
+        xassert_str_contains($edit, "This IACR field cannot be deleted.");
+        xassert(!str_contains($edit, "js-settings-sf-move delete"));
+        $sv = SettingValues::make_request($this->u_chair, [
+            "has_sf" => 1,
+            "sf/1/id" => (string) PaperOption::IACR_DESIGNATED_AUTHOR_ID,
+            "sf/1/delete" => "1"
+        ]);
+        xassert(!$sv->execute());
+        xassert_str_contains($sv->full_feedback_text(), "This IACR field cannot be deleted");
+        xassert(!!$this->conf->option_by_id(PaperOption::IACR_DESIGNATED_AUTHOR_ID));
+
+        // ...but it can be renamed
+        $sv = SettingValues::make_request($this->u_chair, [
+            "has_sf" => 1,
+            "sf/1/id" => (string) PaperOption::IACR_DESIGNATED_AUTHOR_ID,
+            "sf/1/name" => "Presenting author"
+        ]);
+        xassert($sv->execute(), $sv->full_feedback_text());
+        xassert_eqq($this->conf->option_by_id(PaperOption::IACR_DESIGNATED_AUTHOR_ID)->name, "Presenting author");
 
         // a second one gets an ordinary ID
         $sv = SettingValues::make_request($this->u_chair, [
@@ -348,7 +466,7 @@ class IACR_Options_Tester {
         $opts = $this->conf->find_all_fields("Second designated author");
         xassert_eqq(count($opts), 1);
         xassert($opts[0] instanceof DesignatedAuthor_PaperOption);
-        xassert_neqq($opts[0]->id, PaperOption::IACR_CONFIRMED_AUTHOR_ID);
+        xassert_neqq($opts[0]->id, PaperOption::IACR_DESIGNATED_AUTHOR_ID);
         $this->conf->qe("delete from PaperOption where optionId=?", $opts[0]->id);
         $this->restore_options();
 
@@ -363,7 +481,7 @@ class IACR_Options_Tester {
         xassert($sv->execute(), $sv->full_feedback_text());
         $opts = $this->conf->find_all_fields("Plain text");
         xassert_eqq(count($opts), 1);
-        xassert_neqq($opts[0]->id, PaperOption::IACR_CONFIRMED_AUTHOR_ID);
+        xassert_neqq($opts[0]->id, PaperOption::IACR_DESIGNATED_AUTHOR_ID);
         $this->conf->qe("delete from PaperOption where optionId=?", $opts[0]->id);
         $this->restore_options();
     }

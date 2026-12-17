@@ -84,6 +84,9 @@ controls. The designated-author field (4010) is shown as an ordinary field, so
 chairs can set those options.
 A text field with ID 4001 is handled by `IACRFormerDOI_PaperOption`, which
 requires a DOI starting with `10.` for a Corrigendum or Addendum.
+A text field with ID 3888 is handled by `IACRSubmissionURL_PaperOption`, which
+only accepts a URL of the form `https://submit.iacr.org/<venue>/paper/<number>`,
+the same pattern `scripts/iacr.js` checks in the browser.
 
 We use a python script to produce a new instance of HotCRP for each IACR
 conference or journal issue. That script is about a thousand lines and uses this

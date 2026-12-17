@@ -17,7 +17,8 @@ class IACR_Options_Tester {
         PaperOption::IACR_COPYRIGHT_ID, PaperOption::IACR_PUBTYPE_ID,
         PaperOption::IACR_FORMER_DOI_ID, 3999,
         PaperOption::IACR_DESIGNATED_AUTHOR_ID,
-        PaperOption::IACR_AI_DISCLOSURE_ID, PaperOption::IACR_AI_REVIEW_ID
+        PaperOption::IACR_AI_DISCLOSURE_ID, PaperOption::IACR_AI_REVIEW_ID,
+        PaperOption::IACR_SUBMISSIONURL_ID
     ];
 
     function __construct(Conf $conf) {
@@ -176,6 +177,51 @@ class IACR_Options_Tester {
         $p1 = $this->conf->checked_paper_by_id(1);
         xassert_eqq($p1->option(PaperOption::IACR_AI_DISCLOSURE_ID)->data(), "None");
         xassert($p1->timeSubmitted > 0);
+
+        $this->restore_options();
+    }
+
+    /** @param ?string $url
+     * @return PaperStatus */
+    private function save_submission_url($url) {
+        $opt = $this->conf->checked_option_by_id(PaperOption::IACR_SUBMISSIONURL_ID);
+        $ps = new PaperStatus($this->conf->root_user());
+        $ps->save_paper_json((object) ["id" => 1, $opt->json_key() => $url]);
+        return $ps;
+    }
+
+    function test_submission_url_validation() {
+        $this->conf->save_refresh_setting("options", 1, json_encode_db([
+            ["id" => PaperOption::IACR_SUBMISSIONURL_ID, "name" => "Previous submission", "type" => "text", "order" => 8]
+        ]));
+        $this->conf->invalidate_caches("options");
+        $opt = $this->conf->checked_option_by_id(PaperOption::IACR_SUBMISSIONURL_ID);
+        xassert($opt instanceof IACRSubmissionURL_PaperOption);
+
+        // a good URL saves, with surrounding whitespace removed
+        $ps = $this->save_submission_url("  https://submit.iacr.org/tosc2025/paper/123 ");
+        xassert(!$ps->has_problem(), $ps->full_feedback_text());
+        $url = "https://submit.iacr.org/tosc2025/paper/123";
+        xassert_eqq($this->conf->checked_paper_by_id(1)->option(PaperOption::IACR_SUBMISSIONURL_ID)->data(), $url);
+
+        // other URLs are refused, and the old value is kept
+        foreach (["http://submit.iacr.org/tosc2025/paper/123",
+                  "https://submit.iacr.org/tosc2025/paper/12345",
+                  "https://submit.iacr.org/tosc2025/paper/123/",
+                  "https://submit.iacr.org/../paper/123",
+                  "https://example.com/tosc2025/paper/123",
+                  "https://submit.iacr.org/tosc2025/paper/123?x=1",
+                  "submit.iacr.org/tosc2025/paper/123"] as $bad) {
+            $ps = $this->save_submission_url($bad);
+            xassert($ps->has_error(), $bad);
+            xassert_str_contains($ps->full_feedback_text(), "The URL should have the form");
+            xassert_eqq($this->conf->checked_paper_by_id(1)->option(PaperOption::IACR_SUBMISSIONURL_ID)->data(), $url);
+        }
+
+        // the field can be cleared
+        $ps = $this->save_submission_url("");
+        xassert(!$ps->has_problem(), $ps->full_feedback_text());
+        xassert_eqq($this->conf->checked_paper_by_id(1)->option(PaperOption::IACR_SUBMISSIONURL_ID), null);
 
         $this->restore_options();
     }

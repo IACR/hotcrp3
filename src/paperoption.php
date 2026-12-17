@@ -338,6 +338,11 @@ class PaperOption implements JsonSerializable {
             && ($args->type ?? null) === "text") {
             $fn = "+IACRFormerDOI_PaperOption";
         }
+        if (!$fn
+            && (int) ($args->id ?? 0) === self::IACR_SUBMISSIONURL_ID
+            && ($args->type ?? null) === "text") {
+            $fn = "+IACRSubmissionURL_PaperOption";
+        }
         // IACR end
         if (!$fn) {
             if (isset($args->type)) {
@@ -2303,6 +2308,30 @@ class IACRFormerDOI_PaperOption extends Text_PaperOption {
             $ps->warning_at($key, "<0>This field is only used for a Corrigendum or Addendum");
         }
         return null;
+    }
+}
+
+/* The IACR resubmission URL field (IACR_SUBMISSIONURL_ID). PaperOption::make()
+   uses this class for that field. The URL must point to a paper on an earlier
+   IACR HotCRP instance; get_original_submission() in iacr/api/util.php reads
+   the venue and paper number from it. scripts/iacr.js applies the same
+   pattern in the browser. */
+class IACRSubmissionURL_PaperOption extends Text_PaperOption {
+    const URL_REGEX = '/\Ahttps:\/\/submit\.iacr\.org\/[a-zA-Z0-9_]+\/paper\/[0-9]{1,4}\z/';
+
+    function parse_qreq(PaperInfo $prow, Qrequest $qreq) {
+        return $this->parse_json_string($prow, $qreq[$this->formid] ?? "", PaperOption::PARSE_STRING_CONVERT | PaperOption::PARSE_STRING_SIMPLIFY);
+    }
+    function parse_json_user(PaperInfo $prow, $j, Contact $user) {
+        return $this->parse_json_string($prow, $j, PaperOption::PARSE_STRING_SIMPLIFY);
+    }
+
+    function value_check(PaperValue $ov, Contact $user) {
+        parent::value_check($ov, $user);
+        if ($this->value_present($ov)
+            && !preg_match(self::URL_REGEX, $ov->data())) {
+            $ov->error("<0>The URL should have the form https://submit.iacr.org/<venue>/paper/<number>");
+        }
     }
 }
 // IACR end

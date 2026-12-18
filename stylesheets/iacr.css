@@ -191,6 +191,16 @@ div.iacroption div.entryi:nth-child(7) {
     display:none;
 }
 
+/* Freeze the publication-type choices (PaperOption::IACR_PUBTYPE_ID). Other
+code reads them by number (3 = Corrigendum, 4 = Addendum) and the Former DOI
+field's condition names them, so chairs should not rename, reorder or remove
+them. They stay visible but cannot be clicked into. */
+div.option-3777 textarea[name$="/values_text"] {
+    pointer-events: none;
+    background-color: #eee;
+    color: #555;
+}
+
 /* This hides the option to add submission classes. We don't
 use them. */
 button.js-settings-submission-round-new {

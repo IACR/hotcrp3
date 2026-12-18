@@ -77,6 +77,10 @@ outside servers look them up by ID (see `PaperOption::is_iacr_undeletable_id()`)
 The AI-disclosure and AI-review fields are also always required to complete a
 submission, whatever the setup script stores; the settings page shows Required
 as fixed and refuses a change (see `PaperOption::is_iacr_submit_required_id()`).
+On the settings page, `stylesheets/iacr.css` also freezes the publication-type
+choices (3777), because outside code reads them by number (3 = Corrigendum,
+4 = Addendum) and the former-DOI field's condition names them. This is only a
+CSS lock; the server still accepts changes.
 On the settings page,
 fields with IDs 3333–4001 are styled as IACR fields (the `iacroption` class),
 and `stylesheets/iacr.css` hides their Required, Visibility and Display

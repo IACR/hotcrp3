@@ -1575,6 +1575,41 @@ class Selector_PaperOption extends PaperOption {
         return $this->values[$ov->value - 1] ?? null;
     }
 
+    function value_check(PaperValue $ov, Contact $user) {
+        parent::value_check($ov, $user);
+        // IACR start
+        if ($this->id === PaperOption::IACR_AI_REVIEW_ID) {
+            $this->iacr_check_ai_review($ov, $user);
+        }
+        // IACR end
+    }
+
+    // IACR start
+    /** The third choice of the AI review field (“No AI upload”) is allowed only
+     * if the first choice of the AI disclosure field (“Limited or no AI
+     * contribution”) is selected. Choices are identified by position, as in the
+     * field descriptions. This is an error for authors completing a submission
+     * and a warning otherwise: on drafts, and for administrators, who may approve
+     * exceptions. Fields are checked in form order, so the disclosure field must
+     * come before the review field for its new value to be seen here.
+     * @return void */
+    private function iacr_check_ai_review(PaperValue $ov, Contact $user) {
+        if ((int) $ov->value !== 3
+            || !($dopt = $this->conf->option_by_id(PaperOption::IACR_AI_DISCLOSURE_ID))
+            || !($dopt instanceof Selector_PaperOption)
+            || (int) $ov->prow->force_option($dopt)->value === 1) {
+            return;
+        }
+        $m = $this->conf->_("<0>“{}” may only be chosen if “{}” is “{}”. Exceptions require approval by the program chairs or editors.",
+            $this->values[2] ?? "", $dopt->name, $dopt->values()[0] ?? "");
+        if ($ov->prow->want_submitted() && !$user->can_manage($ov->prow)) {
+            $ov->error($m);
+        } else {
+            $ov->warning($m);
+        }
+    }
+    // IACR end
+
     function parse_qreq(PaperInfo $prow, Qrequest $qreq) {
         $v = trim((string) $qreq[$this->formid]);
         if ($v === "" || $v === "0") {
